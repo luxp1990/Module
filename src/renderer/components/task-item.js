@@ -107,10 +107,10 @@
       review: I18n?.t('status.review') || '审核中',
     };
     const pBadge = task.priority
-      ? '<span class="task-priority-badge ' + task.priority + '">🔴 ' + (pLabels[task.priority] || task.priority) + '</span>'
+      ? '<span class="task-priority-badge ' + escapeHtml(String(task.priority)) + '">🔴 ' + escapeHtml(String(pLabels[task.priority] || task.priority)) + '</span>'
       : '';
     const sBadge = task.status
-      ? '<span class="task-status-badge ' + task.status + '">' + (sLabels[task.status] || task.status) + '</span>'
+      ? '<span class="task-status-badge ' + escapeHtml(String(task.status)) + '">' + escapeHtml(String(sLabels[task.status] || task.status)) + '</span>'
       : '';
     const addChildTitle = I18n?.t('hierarchy.addSubtask') || '添加子任务';
     const addChildBtn = level < window.ModuleApp.Constants.MAX_LEVEL

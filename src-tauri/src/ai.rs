@@ -768,9 +768,76 @@ fn strip_markdown_fence(input: &str) -> Option<&str> {
     Some(body[..fence_end].trim())
 }
 
+fn strip_json_comments(input: &str) -> String {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Normal,
+        InString,
+        InStringEscape,
+        InLineComment,
+        InBlockComment,
+    }
+
+    let mut out = String::with_capacity(input.len());
+    let mut state = State::Normal;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match state {
+            State::Normal => {
+                if ch == '"' {
+                    out.push(ch);
+                    state = State::InString;
+                } else if ch == '/' {
+                    match chars.peek() {
+                        Some(&'/') => {
+                            chars.next();
+                            state = State::InLineComment;
+                        }
+                        Some(&'*') => {
+                            chars.next();
+                            state = State::InBlockComment;
+                        }
+                        _ => out.push(ch),
+                    }
+                } else {
+                    out.push(ch);
+                }
+            }
+            State::InString => {
+                out.push(ch);
+                if ch == '\\' {
+                    state = State::InStringEscape;
+                } else if ch == '"' {
+                    state = State::Normal;
+                }
+            }
+            State::InStringEscape => {
+                out.push(ch);
+                state = State::InString;
+            }
+            State::InLineComment => {
+                if ch == '\n' || ch == '\r' {
+                    out.push(ch);
+                    state = State::Normal;
+                }
+            }
+            State::InBlockComment => {
+                if ch == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    state = State::Normal;
+                }
+            }
+        }
+    }
+
+    out
+}
+
 pub fn parse_generated_tasks(raw: &str) -> Result<Vec<GeneratedTaskItem>, String> {
     let json_str = extract_json_str(raw);
-    let value: Value = serde_json::from_str(json_str)
+    let cleaned_json = strip_json_comments(json_str);
+    let value: Value = serde_json::from_str(&cleaned_json)
         .map_err(|e| format!("Failed to parse AI task JSON: {e}"))?;
 
     let items: Vec<GeneratedTaskItem> = if value.is_array() {
@@ -1720,4 +1787,47 @@ Notes:
         let dropped_over = before_over.saturating_sub(count_generated_tasks(&over));
         assert_eq!(dropped_over, 2);
     }
+
+    #[test]
+    fn parse_generated_tasks_strips_line_and_block_comments() {
+        let raw = r#"```json
+{
+  // leading line comment
+  "tasks": [
+    {
+      "content": "Task A", // inline comment
+      /* block comment
+         spanning multiple lines */
+      "priority": "p1"
+    }
+  ]
+}
+// trailing comment after JSON value
+```"#;
+        let tasks = parse_generated_tasks(raw).expect("should parse JSON with comments");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].content, "Task A");
+        assert_eq!(tasks[0].priority.as_deref(), Some("p1"));
+    }
+
+    #[test]
+    fn parse_generated_tasks_preserves_comment_sequences_in_strings() {
+        let raw = r#"[
+  {
+    "content": "Check https://example.com // keep \" /* also keep */",
+    "priority": "p0"
+  }
+] /* trailing block comment */"#;
+        let tasks = parse_generated_tasks(raw).expect("should preserve comment-like sequences inside strings");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(
+            tasks[0].content,
+            r#"Check https://example.com // keep " /* also keep */"#
+        );
+
+        let stripped = strip_json_comments(raw);
+        let parsed: Value = serde_json::from_str(&stripped).expect("stripped JSON with trailing comment should parse");
+        assert_eq!(parsed.as_array().unwrap().len(), 1);
+    }
+
 }

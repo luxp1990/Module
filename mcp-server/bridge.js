@@ -10,8 +10,9 @@ const DeadlineBuckets = require('../src/shared/deadline-buckets');
 
 // 定位本地数据文件路径
 function resolveDataFilePath() {
-  if (process.env.MODULE_DATA_PATH && fs.existsSync(process.env.MODULE_DATA_PATH)) {
-    return process.env.MODULE_DATA_PATH;
+  const envPath = process.env.MODULE_DATA_PATH;
+  if (typeof envPath === 'string' && envPath.trim().length > 0) {
+    return envPath.trim();
   }
   const appData = process.env.APPDATA || (process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support') : path.join(os.homedir(), '.config'));
   const candidates = [
@@ -66,7 +67,7 @@ class DataBridge {
       this._offlineStore = new DataStore(this.dataFile);
       this._offlineStore.load();
       this._lastMtime = currentMtime;
-    } else if (currentMtime > this._lastMtime) {
+    } else if (currentMtime !== this._lastMtime) {
       this._offlineStore.load();
       this._lastMtime = currentMtime;
     }
@@ -84,7 +85,7 @@ class DataBridge {
   }
 
   // 通用双模路由调度
-  async _invoke(ipcMethod, offlineHandler, params = {}) {
+  async _invoke(ipcMethod, offlineHandler, params = {}, { mutating = false } = {}) {
     try {
       // 优先走 Local Named Pipe
       const res = await callLocalIpc(ipcMethod, params, 800);
@@ -93,14 +94,31 @@ class DataBridge {
       // 离线兜底直接读写 DataStore
       const store = this._getOfflineStore();
       const res = await offlineHandler(store, params);
-      // 离线写操作立即同步落盘，清空防抖定时器，且不置 _isDestroyed
-      try {
-        safeSyncSaveWithRetry(store);
-        if (fs.existsSync(this.dataFile)) {
-          this._lastMtime = fs.statSync(this.dataFile).mtimeMs;
+      if (mutating) {
+        let preSaveMtime = 0;
+        try {
+          if (fs.existsSync(this.dataFile)) {
+            preSaveMtime = fs.statSync(this.dataFile).mtimeMs;
+          }
+        } catch (_) {}
+        if (preSaveMtime !== this._lastMtime) {
+          if (store._saveTimeout) {
+            clearTimeout(store._saveTimeout);
+            store._saveTimeout = null;
+          }
+          this._offlineStore = null;
+          throw new Error('Data file changed concurrently on disk since load; aborting save to avoid overwriting.');
         }
-      } catch (saveErr) {
-        console.error('[mcp-bridge] offline sync save failed:', saveErr.message);
+        // 离线写操作立即同步落盘，清空防抖定时器，且不置 _isDestroyed
+        try {
+          safeSyncSaveWithRetry(store);
+          if (fs.existsSync(this.dataFile)) {
+            this._lastMtime = fs.statSync(this.dataFile).mtimeMs;
+          }
+        } catch (saveErr) {
+          console.error('[mcp-bridge] offline sync save failed:', saveErr.message);
+          throw saveErr;
+        }
       }
       return { data: res, online: false };
     }
@@ -248,7 +266,7 @@ class DataBridge {
       notes: input.notes || undefined
     };
 
-    const { data: created, online } = await this._invoke('tasks:create', (store) => store.createTask(clean), clean);
+    const { data: created, online } = await this._invoke('tasks:create', (store) => store.createTask(clean), clean, { mutating: true });
     return {
       success: true,
       onlineMode: online,
@@ -273,7 +291,8 @@ class DataBridge {
     const { data: createdList, online } = await this._invoke(
       'tasks:batchCreate',
       (store) => store.batchCreateTasks(cleanList),
-      cleanList
+      cleanList,
+      { mutating: true }
     );
     return {
       success: true,
@@ -289,7 +308,8 @@ class DataBridge {
     const { data: updated, online } = await this._invoke(
       'tasks:update',
       (store) => store.updateTask(id, updates),
-      { id, updates }
+      { id, updates },
+      { mutating: true }
     );
     return {
       success: true,
@@ -305,7 +325,8 @@ class DataBridge {
     const { data: res, online } = await this._invoke(
       method,
       (store) => (completed ? store.completeTask(id) : store.uncompleteTask(id)),
-      { id }
+      { id },
+      { mutating: true }
     );
     const mainTask = Array.isArray(res) ? (res.find(t => t.id === id) || res[0]) : res;
     return {
@@ -319,7 +340,7 @@ class DataBridge {
   // 7. 删除任务
   async deleteTask(id) {
     if (!id) throw new Error('Task ID is required.');
-    const { data: res, online } = await this._invoke('tasks:delete', (store) => store.deleteTask(id), { id });
+    const { data: res, online } = await this._invoke('tasks:delete', (store) => store.deleteTask(id), { id }, { mutating: true });
     return {
       success: true,
       onlineMode: online,
@@ -386,7 +407,8 @@ class DataBridge {
       const genRes = await this._invoke(
         'reports:generate',
         (store) => store.generateWeeklyReport(targetWeek),
-        { weekId: targetWeek }
+        { weekId: targetWeek },
+        { mutating: true }
       );
       report = genRes.data;
     }
@@ -407,7 +429,7 @@ class DataBridge {
     }
     if (action === 'create') {
       if (!content || !content.trim()) throw new Error('Note content is required.');
-      const { data: created, online } = await this._invoke('notes:create', (store) => store.createNote({ content, pinned }), { content, pinned });
+      const { data: created, online } = await this._invoke('notes:create', (store) => store.createNote({ content, pinned }), { content, pinned }, { mutating: true });
       return { success: true, onlineMode: online, note: created };
     }
     if (action === 'update') {
@@ -415,12 +437,12 @@ class DataBridge {
       const updates = {};
       if (content !== undefined) updates.content = content;
       if (pinned !== undefined) updates.pinned = !!pinned;
-      const { data: updated, online } = await this._invoke('notes:update', (store) => store.updateNote(id, updates), { id, updates });
+      const { data: updated, online } = await this._invoke('notes:update', (store) => store.updateNote(id, updates), { id, updates }, { mutating: true });
       return { success: true, onlineMode: online, note: updated };
     }
     if (action === 'delete') {
       if (!id) throw new Error('Note ID is required.');
-      const { data: deleted, online } = await this._invoke('notes:delete', (store) => store.deleteNote(id), { id });
+      const { data: deleted, online } = await this._invoke('notes:delete', (store) => store.deleteNote(id), { id }, { mutating: true });
       return { success: true, onlineMode: online, deletedId: id };
     }
     throw new Error(`Unsupported note action: ${action}`);
