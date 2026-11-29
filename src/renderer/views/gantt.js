@@ -586,7 +586,7 @@
       const tip = document.createElement('div');
       tip.className = 'gantt-tooltip';
       tip.dataset.taskId = taskId;
-      tip.innerHTML = `<div class="gantt-tooltip-title">${_escapeHtml(t.content)}</div>${t.startDate ? `<div class="gantt-tooltip-row"><span class="gantt-tooltip-label">${I18n?.t('gantt.startDate') || '开始'}</span><span>${t.startDate}</span></div>` : ''}${t.deadline ? `<div class="gantt-tooltip-row"><span class="gantt-tooltip-label">${I18n?.t('gantt.endDate') || '截止'}</span><span>${t.deadline}</span></div>` : ''}${diffText ? `<div class="gantt-tooltip-row"><span class="gantt-tooltip-label">${I18n?.t('status.label') || '状态'}</span><span class="gantt-tooltip-status ${statusClass}">${diffText}</span></div>` : ''}${notesHtml}`;
+      tip.innerHTML = `<div class="gantt-tooltip-title">${_escapeHtml(t.content)}</div>${t.startDate ? `<div class="gantt-tooltip-row"><span class="gantt-tooltip-label">${I18n?.t('gantt.startDate') || '开始'}</span><span>${_escapeHtml(t.startDate)}</span></div>` : ''}${t.deadline ? `<div class="gantt-tooltip-row"><span class="gantt-tooltip-label">${I18n?.t('gantt.endDate') || '截止'}</span><span>${_escapeHtml(t.deadline)}</span></div>` : ''}${diffText ? `<div class="gantt-tooltip-row"><span class="gantt-tooltip-label">${I18n?.t('status.label') || '状态'}</span><span class="gantt-tooltip-status ${statusClass}">${diffText}</span></div>` : ''}${notesHtml}`;
       document.body.appendChild(tip);
       _activeTip = tip;
       _positionTip(e, tip);

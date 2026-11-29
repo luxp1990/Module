@@ -94,6 +94,11 @@ fn handle_widget_bounds_changed(window: &tauri::Window) {
     tauri::async_runtime::spawn(async move {
         std::thread::sleep(std::time::Duration::from_millis(300));
         if LAST_WIDGET_MOVE_TICK.load(Ordering::Relaxed) == tick {
+            let visible = w.is_visible().unwrap_or(false);
+            let minimized = w.is_minimized().unwrap_or(true);
+            if !visible || minimized {
+                return;
+            }
             crate::commands::flush_widget_bounds_for_window(&w);
         }
     });
@@ -104,6 +109,13 @@ pub fn run() {
     let store = Arc::new(Mutex::new(DataStore::new()));
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
