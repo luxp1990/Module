@@ -914,36 +914,36 @@ pub fn reminder_get_payload(state: State<AppState>, opts: Value) -> Value {
         .unwrap_or_else(|| mode == "full");
 
     let tasks: Vec<Task> = if use_scope {
-        let scope_ids: Vec<&str> = cfg
+        let scope_ids: Vec<String> = cfg
             .project_scope_ids
             .iter()
-            .map(|s| s.trim())
+            .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
         if scope_ids.is_empty() {
             all_tasks
         } else {
-            let mut children: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+            let mut children: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
             for t in &all_tasks {
                 if let Some(ref pid) = t.parent_id {
-                    children.entry(pid.as_str()).or_default().push(t.id.as_str());
+                    children.entry(pid.clone()).or_default().push(t.id.clone());
                 }
             }
-            let mut visible: std::collections::HashSet<&str> = std::collections::HashSet::new();
-            let mut stack: Vec<&str> = scope_ids;
+            let mut visible: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut stack: Vec<String> = scope_ids;
             while let Some(id) = stack.pop() {
-                if !visible.insert(id) {
+                if !visible.insert(id.clone()) {
                     continue;
                 }
-                if let Some(kids) = children.get(id) {
+                if let Some(kids) = children.get(&id) {
                     for kid in kids {
-                        stack.push(kid);
+                        stack.push(kid.clone());
                     }
                 }
             }
             all_tasks
                 .into_iter()
-                .filter(|t| visible.contains(t.id.as_str()))
+                .filter(|t| visible.contains(&t.id))
                 .collect()
         }
     } else {
