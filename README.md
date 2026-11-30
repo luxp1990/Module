@@ -38,6 +38,10 @@
 
 ![甘特图缩放与悬停](docs/media/gantt.gif)
 
+**🎯 按一级项目聚焦排期** — 顶部选定一个一级项目后，层级视图只显示该项目的子任务，切到甘特图也只看这个项目的排期，多项目并行时一眼聚焦。
+
+![按一级项目过滤层级视图与甘特图](docs/media/scope.gif)
+
 **✨ AI 转换** — 一段会议记录便签，AI 自动识别行动项、优先级与日期，预览确认后一键批量变成任务。
 
 ![AI 从便签提取任务](docs/media/ai.gif)
@@ -217,6 +221,10 @@ Built with **Tauri 2.0 + Rust / System WebView2** for instant cold starts and lo
 **Gantt chart** — 50%–200% zoom, day/week/month/quarter scales, a frozen task-name column, hover details, and Excel / CSV / PNG / SVG export.
 
 ![Gantt chart zoom and hover](docs/media/gantt.gif)
+
+**🎯 Focus by top-level project** — pick a level-1 project in the header and the outline shows only its subtree; the Gantt chart follows, charting just that project's schedule.
+
+![Filtering outline and Gantt by top-level project](docs/media/scope.gif)
 
 **AI conversion** — turn a meeting-note memo into real tasks: the AI picks out action items, priorities, and dates; you review and batch-create them in one click.
 
