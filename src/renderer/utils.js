@@ -139,8 +139,9 @@ window.ModuleApp.Utils = {
   },
   fmtDateChinese(iso) {
     if (!iso) return '';
-    const d = this.parseLocalDate(iso) || new Date(iso);
-    if (Number.isNaN(d.getTime())) return '';
+    const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(iso);
+    const d = isDateOnly ? this.parseLocalDate(iso) : (this.parseLocalDate(iso) || new Date(iso));
+    if (!d || Number.isNaN(d.getTime())) return '';
     const y = d.getFullYear();
     const m = String(d.getMonth()+1).padStart(2,'0');
     const day = String(d.getDate()).padStart(2,'0');

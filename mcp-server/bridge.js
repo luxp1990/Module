@@ -4,9 +4,66 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 const { callLocalIpc } = require('../src/main/local-ipc');
 const DataStore = require('../src/main/data-store');
 const DeadlineBuckets = require('../src/shared/deadline-buckets');
+
+function hashFile(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const buf = fs.readFileSync(filePath);
+    return crypto.createHash('sha256').update(buf).digest('hex');
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearPendingSave(store) {
+  if (store && store._saveTimeout) {
+    clearTimeout(store._saveTimeout);
+    store._saveTimeout = null;
+  }
+}
+
+function acquireFileLock(lockPath, { timeoutMs = 2000, retryDelayMs = 40, staleMs = 30000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      try {
+        fs.writeSync(fd, `${process.pid}:${Date.now()}`);
+      } catch (_) {}
+      return fd;
+    } catch (err) {
+      if (err && err.code === 'EEXIST') {
+        try {
+          const st = fs.statSync(lockPath);
+          if (Date.now() - st.mtimeMs > staleMs) {
+            try { fs.unlinkSync(lockPath); } catch (_) {}
+            continue;
+          }
+        } catch (statErr) {
+          if (statErr && statErr.code === 'ENOENT') continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error('另一个进程正在保存任务，请稍后重试');
+        }
+        const end = Date.now() + retryDelayMs;
+        while (Date.now() < end) {}
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+function releaseFileLock(lockPath, fd) {
+  if (fd !== null && fd !== undefined) {
+    try { fs.closeSync(fd); } catch (_) {}
+  }
+  try { fs.unlinkSync(lockPath); } catch (_) {}
+}
 
 // 定位本地数据文件路径
 function resolveDataFilePath() {
@@ -27,10 +84,7 @@ function resolveDataFilePath() {
 
 // 离线写盘带 EBUSY / EPERM 指数重试（防御 Windows OneDrive 或杀软临界锁盘）
 function safeSyncSaveWithRetry(store, maxRetries = 3, retryDelayMs = 40) {
-  if (store._saveTimeout) {
-    clearTimeout(store._saveTimeout);
-    store._saveTimeout = null;
-  }
+  clearPendingSave(store);
   let retries = maxRetries;
   while (retries > 0) {
     try {
@@ -50,6 +104,7 @@ class DataBridge {
     this.dataFile = resolveDataFilePath();
     this._offlineStore = null;
     this._lastMtime = 0;
+    this._lastHash = null;
   }
 
   // 获取离线 DataStore 实例 (缓存单例并做按需加载)
@@ -60,6 +115,7 @@ class DataBridge {
         currentMtime = fs.statSync(this.dataFile).mtimeMs;
       }
     } catch (_) {}
+    const currentHash = hashFile(this.dataFile);
 
     if (!this._offlineStore) {
       const dir = path.dirname(this.dataFile);
@@ -67,9 +123,11 @@ class DataBridge {
       this._offlineStore = new DataStore(this.dataFile);
       this._offlineStore.load();
       this._lastMtime = currentMtime;
-    } else if (currentMtime !== this._lastMtime) {
+      this._lastHash = hashFile(this.dataFile);
+    } else if (currentMtime !== this._lastMtime || currentHash !== this._lastHash) {
       this._offlineStore.load();
       this._lastMtime = currentMtime;
+      this._lastHash = hashFile(this.dataFile);
     }
     return this._offlineStore;
   }
@@ -93,32 +151,44 @@ class DataBridge {
     } catch (err) {
       // 离线兜底直接读写 DataStore
       const store = this._getOfflineStore();
+      if (!mutating) {
+        clearPendingSave(store);
+      }
       const res = await offlineHandler(store, params);
-      if (mutating) {
-        let preSaveMtime = 0;
-        try {
-          if (fs.existsSync(this.dataFile)) {
-            preSaveMtime = fs.statSync(this.dataFile).mtimeMs;
-          }
-        } catch (_) {}
-        if (preSaveMtime !== this._lastMtime) {
-          if (store._saveTimeout) {
-            clearTimeout(store._saveTimeout);
-            store._saveTimeout = null;
-          }
+      if (!mutating) {
+        clearPendingSave(store);
+        return { data: res, online: false };
+      }
+
+      // 锁协议说明：Rust 端用 tasks-data.json.lock 作 OS 句柄锁（try_lock），该文件由 Rust
+      // 创建后永不删除（store.rs 明确注释：持有句柄的进程可能还在，禁止 unlink）。
+      // Node 标准库无法获取同一 OS 锁，故桥接侧用独立的 .bridge.lock 串行化自身的写者，
+      // 跨进程（对 Tauri）的一致性由锁内 SHA-256 内容校验兜底：保存前内容与加载时不一致
+      // 即中止，与 Rust 端 disk_revision 字节比对同为失败关闭策略。
+      const lockPath = `${this.dataFile}.bridge.lock`;
+      const dir = path.dirname(lockPath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const lockFd = acquireFileLock(lockPath);
+      try {
+        const preSaveHash = hashFile(this.dataFile);
+        if (preSaveHash !== this._lastHash) {
+          clearPendingSave(store);
           this._offlineStore = null;
+          this._lastMtime = 0;
+          this._lastHash = null;
           throw new Error('Data file changed concurrently on disk since load; aborting save to avoid overwriting.');
         }
         // 离线写操作立即同步落盘，清空防抖定时器，且不置 _isDestroyed
-        try {
-          safeSyncSaveWithRetry(store);
-          if (fs.existsSync(this.dataFile)) {
-            this._lastMtime = fs.statSync(this.dataFile).mtimeMs;
-          }
-        } catch (saveErr) {
-          console.error('[mcp-bridge] offline sync save failed:', saveErr.message);
-          throw saveErr;
+        safeSyncSaveWithRetry(store);
+        if (fs.existsSync(this.dataFile)) {
+          this._lastMtime = fs.statSync(this.dataFile).mtimeMs;
         }
+        this._lastHash = hashFile(this.dataFile);
+      } catch (saveErr) {
+        console.error('[mcp-bridge] offline sync save failed:', saveErr.message);
+        throw saveErr;
+      } finally {
+        releaseFileLock(lockPath, lockFd);
       }
       return { data: res, online: false };
     }

@@ -2,12 +2,29 @@
 (function() {
   const DeadlineView = {
     _container: null,
+    _onContextMenu: null,
 
     mount(container) {
       this._container = container;
+      this._onContextMenu = (e) => {
+        const row = e.target.closest('.task-row[data-id]');
+        if (!row) return;
+        e.preventDefault();
+        const id = row.dataset.id;
+        if (typeof window.showContextMenu === 'function') {
+          window.showContextMenu(id, e.clientX, e.clientY);
+        } else if (window.ModuleApp?.ContextMenu?.show) {
+          window.ModuleApp.ContextMenu.show(id, e.clientX, e.clientY);
+        }
+      };
+      container.addEventListener('contextmenu', this._onContextMenu);
     },
 
     unmount() {
+      if (this._container && this._onContextMenu) {
+        this._container.removeEventListener('contextmenu', this._onContextMenu);
+      }
+      this._onContextMenu = null;
       this._container = null;
     },
 
@@ -102,17 +119,19 @@
           deadlineBadge = `<span class="deadline ${dClass}">${lbl} · ${fmtDateShort(t.deadline)}</span>`;
         }
 
+        const safeId = escapeHtml(String(t.id ?? ''));
+        const safePriority = t.priority ? escapeHtml(String(t.priority)) : '';
+        const safeStatus = t.status ? escapeHtml(String(t.status)) : '';
         const priorityBadge = t.priority
-          ? `<span class="task-priority-badge ${t.priority}">🔴 ${pLabels[t.priority] || t.priority}</span>`
+          ? `<span class="task-priority-badge ${safePriority}">🔴 ${escapeHtml(String(pLabels[t.priority] || t.priority))}</span>`
           : '';
         const statusBadge = t.status
-          ? `<span class="task-status-badge ${t.status}">${sLabels[t.status] || t.status}</span>`
+          ? `<span class="task-status-badge ${safeStatus}">${escapeHtml(String(sLabels[t.status] || t.status))}</span>`
           : '';
 
         return `
           <div class="task-group">
-            <div class="task-row level-0 ${overdueClass}" data-id="${t.id}"
-                 oncontextmenu="event.preventDefault();showContextMenu('${t.id}',event.clientX,event.clientY)">
+            <div class="task-row level-0 ${overdueClass}" data-id="${safeId}">
               <div class="task-content">
                 <span class="task-content-text">${escapeHtml(t.content)}</span>
                 ${parentText}
@@ -121,12 +140,12 @@
                 ${priorityBadge}
                 ${statusBadge}
                 ${deadlineBadge}
-                ${hasNotes ? `<span class="notes-indicator" data-notes="${t.id}" title="${notesTitle}">📝</span>` : ''}
+                ${hasNotes ? `<span class="notes-indicator" data-notes="${safeId}" title="${escapeHtml(notesTitle)}">📝</span>` : ''}
               </div>
               <div class="task-actions">
-                <button class="task-action-btn" data-edit="${t.id}" title="${editTitle}">✎</button>
-                <button class="task-action-btn complete" data-complete="${t.id}" title="${doneTitle}">✓</button>
-                <button class="task-action-btn delete" data-delete="${t.id}" title="${delTitle}">🗑</button>
+                <button class="task-action-btn" data-edit="${safeId}" title="${escapeHtml(editTitle)}">✎</button>
+                <button class="task-action-btn complete" data-complete="${safeId}" title="${escapeHtml(doneTitle)}">✓</button>
+                <button class="task-action-btn delete" data-delete="${safeId}" title="${escapeHtml(delTitle)}">🗑</button>
               </div>
             </div>
           </div>`;
