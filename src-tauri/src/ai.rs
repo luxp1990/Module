@@ -729,31 +729,65 @@ pub fn extract_json_str(raw: &str) -> &str {
     let Some(start) = trimmed.find(|c| c == '{' || c == '[') else {
         return trimmed;
     };
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Normal,
+        InString,
+        InStringEscape,
+        InLineComment,
+        InBlockComment,
+    }
     let mut depth: usize = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (rel_idx, ch) in trimmed[start..].char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' | '[' => depth += 1,
-            '}' | ']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    let end = start + rel_idx + ch.len_utf8();
-                    return trimmed[start..end].trim();
+    let mut state = State::Normal;
+    let mut chars = trimmed[start..].char_indices().peekable();
+    while let Some((rel_idx, ch)) = chars.next() {
+        match state {
+            State::Normal => match ch {
+                '"' => state = State::InString,
+                '/' => match chars.peek() {
+                    Some(&(_, '/')) => {
+                        chars.next();
+                        state = State::InLineComment;
+                    }
+                    Some(&(_, '*')) => {
+                        chars.next();
+                        state = State::InBlockComment;
+                    }
+                    _ => {}
+                },
+                '{' | '[' => depth += 1,
+                '}' | ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let end = start + rel_idx + ch.len_utf8();
+                        return trimmed[start..end].trim();
+                    }
+                }
+                _ => {}
+            },
+            State::InString => {
+                if ch == '\\' {
+                    state = State::InStringEscape;
+                } else if ch == '"' {
+                    state = State::Normal;
                 }
             }
-            _ => {}
+            State::InStringEscape => {
+                state = State::InString;
+            }
+            State::InLineComment => {
+                if ch == '\n' || ch == '\r' {
+                    state = State::Normal;
+                }
+            }
+            State::InBlockComment => {
+                if ch == '*' {
+                    if let Some(&(_, '/')) = chars.peek() {
+                        chars.next();
+                        state = State::Normal;
+                    }
+                }
+            }
         }
     }
     trimmed[start..].trim()
@@ -1828,6 +1862,48 @@ Notes:
         let stripped = strip_json_comments(raw);
         let parsed: Value = serde_json::from_str(&stripped).expect("stripped JSON with trailing comment should parse");
         assert_eq!(parsed.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn extract_json_str_ignores_unmatched_open_brace_in_line_comment() {
+        let raw = "Plan:\n[\n  // comment with unmatched {\n  {\"content\": \"Task 1\"}\n]\nTrailing }";
+        let extracted = extract_json_str(raw);
+        assert!(extracted.starts_with('['));
+        assert!(extracted.ends_with(']'));
+        let tasks = parse_generated_tasks(raw).expect("should parse despite unmatched '{' in comment");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].content, "Task 1");
+    }
+
+    #[test]
+    fn extract_json_str_ignores_quote_in_line_comment() {
+        let raw = "[\n  // comment with unmatched \"\n  {\"content\": \"Task 2\"}\n]\nTrailing text";
+        let extracted = extract_json_str(raw);
+        assert!(extracted.ends_with(']'));
+        let tasks = parse_generated_tasks(raw).expect("should parse despite '\"' in comment");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].content, "Task 2");
+    }
+
+    #[test]
+    fn extract_json_str_ignores_braces_in_block_comment_near_close() {
+        let raw = "[\n  {\"content\": \"Task 3\"} /* } ] still inside comment */\n]\nTrailing }";
+        let extracted = extract_json_str(raw);
+        assert!(extracted.ends_with(']'));
+        let tasks = parse_generated_tasks(raw).expect("should parse despite block comment spanning closing brace region");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].content, "Task 3");
+    }
+
+    #[test]
+    fn extract_json_str_preserves_fenced_response() {
+        let raw = "Here you go:\n```json\n[{\"content\": \"Task 4\", \"priority\": \"p2\"}]\n```";
+        let extracted = extract_json_str(raw);
+        assert_eq!(extracted, "[{\"content\": \"Task 4\", \"priority\": \"p2\"}]");
+        let tasks = parse_generated_tasks(raw).expect("should parse normal fenced response");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].content, "Task 4");
+        assert_eq!(tasks[0].priority.as_deref(), Some("p2"));
     }
 
 }

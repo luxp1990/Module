@@ -571,6 +571,9 @@ static WIDGET_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn flush_widget_bounds_for_window(window: &tauri::Window) {
     if window.label() != "widget" { return; }
+    let visible = window.is_visible().unwrap_or(false);
+    let minimized = window.is_minimized().unwrap_or(true);
+    if !visible || minimized { return; }
     if let Ok(scale) = window.scale_factor() {
         if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
             let logical_pos = pos.to_logical::<f64>(scale);
@@ -848,14 +851,218 @@ pub fn hotkey_get() -> Value {
 }
 
 // ==================== Reminder ====================
+const REMINDER_OVERDUE_LIST_CAP: usize = 50;
+
+fn format_parent_chain(task: &Task, task_map: &std::collections::HashMap<&str, &Task>) -> String {
+    let mut names: std::collections::VecDeque<&str> = std::collections::VecDeque::new();
+    let mut cur = task;
+    let mut guard: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    while let Some(ref pid) = cur.parent_id {
+        if !guard.insert(cur.id.as_str()) {
+            break;
+        }
+        let Some(&parent) = task_map.get(pid.as_str()) else {
+            break;
+        };
+        names.push_front(parent.content.as_str());
+        cur = parent;
+    }
+    names.push_back(task.content.as_str());
+    match names.len() {
+        0 => String::new(),
+        1 => names[0].to_string(),
+        2 => format!("{} › {}", names[0], names[1]),
+        n => format!("{} › … › {}", names[0], names[n - 1]),
+    }
+}
+
+fn reminder_rows(list: &[&Task], task_map: &std::collections::HashMap<&str, &Task>) -> Vec<Value> {
+    list.iter()
+        .map(|t| {
+            json!({
+                "id": t.id,
+                "content": t.content,
+                "deadline": t.deadline.as_deref().unwrap_or(""),
+                "chain": format_parent_chain(t, task_map),
+            })
+        })
+        .collect()
+}
+
 #[tauri::command]
-pub fn reminder_get_payload(state: State<AppState>, _opts: Value) -> Value {
+pub fn reminder_get_payload(state: State<AppState>, opts: Value) -> Value {
     let mut store = state.lock().unwrap();
     let _ = store.refresh_from_disk();
-    let tasks = store.get_active_tasks();
+    let all_tasks = store.get_all_tasks();
+    let cfg = store.get_config();
+    drop(store);
+
+    let mode = match opts.get("mode").and_then(|v| v.as_str()) {
+        Some("near") => "near",
+        Some("overdue") => "overdue",
+        _ => "full",
+    };
+    let use_scope = opts.get("useScope").and_then(|v| v.as_bool()).unwrap_or(false);
+    let overdue_cap = opts
+        .get("overdueCap")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(REMINDER_OVERDUE_LIST_CAP);
+    let empty_cheer = opts
+        .get("emptyCheer")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| mode == "full");
+
+    let tasks: Vec<Task> = if use_scope {
+        let scope_ids: Vec<&str> = cfg
+            .project_scope_ids
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if scope_ids.is_empty() {
+            all_tasks
+        } else {
+            let mut children: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+            for t in &all_tasks {
+                if let Some(ref pid) = t.parent_id {
+                    children.entry(pid.as_str()).or_default().push(t.id.as_str());
+                }
+            }
+            let mut visible: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            let mut stack: Vec<&str> = scope_ids;
+            while let Some(id) = stack.pop() {
+                if !visible.insert(id) {
+                    continue;
+                }
+                if let Some(kids) = children.get(id) {
+                    for kid in kids {
+                        stack.push(kid);
+                    }
+                }
+            }
+            all_tasks
+                .into_iter()
+                .filter(|t| visible.contains(t.id.as_str()))
+                .collect()
+        }
+    } else {
+        all_tasks
+    };
+
+    let task_map: std::collections::HashMap<&str, &Task> =
+        tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+
+    let today_dt = Local::now().date_naive();
+    let tomorrow_dt = today_dt + chrono::Duration::days(1);
+    let today_str = today_dt.format("%Y-%m-%d").to_string();
+    let tomorrow_str = tomorrow_dt.format("%Y-%m-%d").to_string();
+
+    let mut bucket_today: Vec<&Task> = Vec::new();
+    let mut bucket_tomorrow: Vec<&Task> = Vec::new();
+    let mut bucket_overdue: Vec<&Task> = Vec::new();
+
+    for t in &tasks {
+        if t.completed {
+            continue;
+        }
+        let Some(ref dl) = t.deadline else {
+            continue;
+        };
+        if dl.is_empty() {
+            continue;
+        }
+        if dl == &today_str {
+            bucket_today.push(t);
+        } else if dl == &tomorrow_str {
+            bucket_tomorrow.push(t);
+        } else if dl.as_str() < today_str.as_str() {
+            bucket_overdue.push(t);
+        }
+    }
+
+    bucket_overdue.sort_by(|a, b| {
+        a.deadline
+            .as_deref()
+            .unwrap_or("")
+            .cmp(b.deadline.as_deref().unwrap_or(""))
+    });
+    let by_order = |a: &&Task, b: &&Task| {
+        let oa = a.order.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let ob = b.order.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0);
+        oa.total_cmp(&ob)
+    };
+    bucket_today.sort_by(by_order);
+    bucket_tomorrow.sort_by(by_order);
+
+    let overdue_total = bucket_overdue.len();
+    let overdue_shown_len = overdue_total.min(overdue_cap);
+    let overdue_shown = &bucket_overdue[..overdue_shown_len];
+    let overdue_more = overdue_total.saturating_sub(overdue_shown_len);
+
+    let mut sections: Vec<Value> = Vec::new();
+    if mode == "full" || mode == "near" {
+        sections.push(json!({
+            "key": "today",
+            "title": "今天到期",
+            "rows": reminder_rows(&bucket_today, &task_map),
+        }));
+        sections.push(json!({
+            "key": "tomorrow",
+            "title": "明天到期",
+            "rows": reminder_rows(&bucket_tomorrow, &task_map),
+        }));
+    }
+    if mode == "full" || mode == "overdue" {
+        sections.push(json!({
+            "key": "overdue",
+            "title": "已逾期",
+            "rows": reminder_rows(overdue_shown, &task_map),
+            "more": overdue_more,
+        }));
+    }
+
+    let total_near = bucket_today.len() + bucket_tomorrow.len();
+    let total_all = total_near + overdue_total;
+    let total_visible: usize = sections
+        .iter()
+        .filter_map(|s| s.get("rows").and_then(|r| r.as_array()).map(|a| a.len()))
+        .sum();
+    let headline_count = match mode {
+        "near" => total_near,
+        "overdue" => overdue_total,
+        _ => total_all,
+    };
+
+    let is_en = cfg.language == "en-US";
+    let empty_message: Option<&str> = if total_visible == 0 && overdue_more == 0 {
+        if mode == "full" && empty_cheer {
+            Some(if is_en { "All tasks are completed, time to wrap up!" } else { "所有任务都已完成，快下班吧！" })
+        } else if mode == "near" {
+            Some(if is_en { "No tasks due in the next two days" } else { "近两日没有到期任务" })
+        } else if mode == "overdue" {
+            Some(if is_en { "No overdue tasks" } else { "没有延期任务" })
+        } else {
+            Some(if is_en { "No tasks need attention" } else { "没有需要关注的任务" })
+        }
+    } else {
+        None
+    };
+
     json!({
-        "tasks": tasks,
-        "dueSoon": tasks.iter().filter(|t| t.deadline.is_some()).collect::<Vec<_>>()
+        "mode": mode,
+        "todayStr": today_str,
+        "tomorrowStr": tomorrow_str,
+        "sections": sections,
+        "counts": {
+            "today": bucket_today.len(),
+            "tomorrow": bucket_tomorrow.len(),
+            "overdue": overdue_total,
+            "near": total_near,
+            "all": headline_count,
+        },
+        "emptyMessage": empty_message,
+        "emptyCheer": empty_cheer && mode == "full" && total_all == 0,
     })
 }
 
