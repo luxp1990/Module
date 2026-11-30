@@ -8,6 +8,21 @@
 
 > 如果你也在做项目或个人计划管理时，被 **Project** 和 **Today（To Do）** 糟糕的交互逼疯，不妨试试 **Module**。
 
+### 💡 为什么要写这个软件？
+
+在自己管项目、拆计划的时候，市面上的工具用起来总觉得哪里不对劲：
+
+- **用 Project？** 太重、太笨、学习成本高，改个任务层级和排期像在填报大型工程报表，平时随手拆个需求、调个顺序根本懒得打开。
+- **用 Today / 传统待办？** 扁平得像一张购物清单——任务一多就全糊在一起，既看不出谁是谁的子任务，也一眼扫不到全局的 DDL，想整理一下优先级和归属得来回切视图、点无数次详情。
+
+于是干脆自己做了 **Module** —— 只保留真正顺手的交互：
+
+- **主视窗直接看清一切**：每个任务的**子母层级结构**和 **DDL（截止日期）** 一目了然，想调整顺序或改变上下级归属，**直接拖拽**就行。
+- **桌面悬浮组件常驻盯梢**：一键呼出置顶小组件挂在桌面上，随时盯着待办事项，顺手记任务、记便签，不打断当前工作流。
+- **AI 辅助复盘与拆解（自带 API）**：支持填写自己的 **OpenAI / DeepSeek / Gemini / Claude / 本地 Ollama** 等接口，一键生成**周报总结**、从**便签提取待办任务**或**拆解子任务**，并支持**自定义编辑 Prompt**。
+
+基于 **Tauri 2.0 + Rust / System WebView2** 构建，冷启动秒开、低内存占用，支持**简体中文 / English**（默认跟随系统），同时原生集成 **Model Context Protocol (MCP)** 服务（`module.exe --mcp` 零 Node.js 依赖）。
+
 > 🤖 **懒得动手装？让你的 AI Agent 来。**
 > 把 [安装 Prompt](#agent-install) 复制给你的 Agent（Claude / Cursor / Antigravity 等），它会先问你选安装版还是绿色版，然后自动下载、安装，并把 MCP 一起连好——你只需要点几下确认。
 
@@ -30,21 +45,6 @@
 **📌 桌面组件** — 置顶悬浮小窗常驻桌面，即将到期一目了然，底部快速记一笔，任务立刻进列表。
 
 ![桌面组件快速添加任务](docs/media/widget.gif)
-
-### 💡 为什么要写这个软件？
-
-在自己管项目、拆计划的时候，市面上的工具用起来总觉得哪里不对劲：
-
-- **用 Project？** 太重、太笨、学习成本高，改个任务层级和排期像在填报大型工程报表，平时随手拆个需求、调个顺序根本懒得打开。
-- **用 Today / 传统待办？** 扁平得像一张购物清单——任务一多就全糊在一起，既看不出谁是谁的子任务，也一眼扫不到全局的 DDL，想整理一下优先级和归属得来回切视图、点无数次详情。
-
-于是干脆自己做了 **Module** —— 只保留真正顺手的交互：
-
-- **主视窗直接看清一切**：每个任务的**子母层级结构**和 **DDL（截止日期）** 一目了然，想调整顺序或改变上下级归属，**直接拖拽**就行。
-- **桌面悬浮组件常驻盯梢**：一键呼出置顶小组件挂在桌面上，随时盯着待办事项，顺手记任务、记便签，不打断当前工作流。
-- **AI 辅助复盘与拆解（自带 API）**：支持填写自己的 **OpenAI / DeepSeek / Gemini / Claude / 本地 Ollama** 等接口，一键生成**周报总结**、从**便签提取待办任务**或**拆解子任务**，并支持**自定义编辑 Prompt**。
-
-基于 **Tauri 2.0 + Rust / System WebView2** 构建，冷启动秒开、低内存占用，支持**简体中文 / English**（默认跟随系统），同时原生集成 **Model Context Protocol (MCP)** 服务（`module.exe --mcp` 零 Node.js 依赖）。
 
 ---
 
@@ -193,6 +193,16 @@ npm run test:audit
 
 > Tired of **Microsoft Project** being too heavy and **To Do** being too flat? **Module** keeps only the interactions that actually feel good in daily project planning.
 
+### 💡 Why Module?
+
+- **Hierarchy & Deadlines at a Glance**: View multi-level parent/child tasks (up to 5 levels) and deadlines in one clean outline. Drag and drop to reorder or re-indent tasks effortlessly.
+- **Always-on-Top Desktop Widget**: Summon a borderless desktop sticky widget to track upcoming/overdue tasks, jot down quick notes, and add tasks without breaking your flow.
+- **AI-Powered Weekly Reports & Note-to-Task Extraction (BYO API)**: Connect your own **OpenAI, DeepSeek, Gemini, Claude, Ollama**, or any OpenAI-compatible API to generate **weekly report summaries**, **extract tasks from notes**, and **break down tasks**—with **customizable Prompts** in Settings.
+
+Built with **Tauri 2.0 + Rust / System WebView2** for instant cold starts and low memory usage, featuring **English / 简体中文** localization (auto-detecting system locale by default) and a built-in **Model Context Protocol (MCP)** server (`module.exe --mcp`, zero Node.js dependency).
+
+---
+
 > 🤖 **Don't feel like installing it yourself? Let your AI agent do it.**
 > Copy the [install prompt](#agent-install) to your agent (Claude / Cursor / Antigravity, …). It will ask you to pick the installer or the portable build first, then download, install, and wire up MCP for you.
 
@@ -215,16 +225,6 @@ npm run test:audit
 **Desktop widget** — an always-on-top mini window for what's due soon, with a quick-add box at the bottom.
 
 ![Desktop widget quick add](docs/media/widget.gif)
-
-### 💡 Why Module?
-
-- **Hierarchy & Deadlines at a Glance**: View multi-level parent/child tasks (up to 5 levels) and deadlines in one clean outline. Drag and drop to reorder or re-indent tasks effortlessly.
-- **Always-on-Top Desktop Widget**: Summon a borderless desktop sticky widget to track upcoming/overdue tasks, jot down quick notes, and add tasks without breaking your flow.
-- **AI-Powered Weekly Reports & Note-to-Task Extraction (BYO API)**: Connect your own **OpenAI, DeepSeek, Gemini, Claude, Ollama**, or any OpenAI-compatible API to generate **weekly report summaries**, **extract tasks from notes**, and **break down tasks**—with **customizable Prompts** in Settings.
-
-Built with **Tauri 2.0 + Rust / System WebView2** for instant cold starts and low memory usage, featuring **English / 简体中文** localization (auto-detecting system locale by default) and a built-in **Model Context Protocol (MCP)** server (`module.exe --mcp`, zero Node.js dependency).
-
----
 
 ### ✨ Key Features
 
