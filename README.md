@@ -19,7 +19,7 @@
 
 - **主视窗直接看清一切**：每个任务的**子母层级结构**和 **DDL（截止日期）** 一目了然，想调整顺序或改变上下级归属，**直接拖拽**就行。
 - **桌面悬浮组件常驻盯梢**：一键呼出置顶小组件挂在桌面上，随时盯着待办事项，顺手记任务、记便签，不打断当前工作流。
-- **AI 辅助复盘与拆解（自带 API）**：支持填写自己的 **OpenAI / DeepSeek / Gemini / Claude / 本地 Ollama** 等接口，一键生成**周报总结**、从**便签提取待办任务**或**拆解子任务**，并支持**自定义编辑 Prompt**。
+- **AI 辅助复盘与拆解（API 自备）**：支持填写自己的 **OpenAI / DeepSeek / Gemini / Claude / 本地 Ollama** 等接口，一键生成**周报总结**、从**便签提取待办任务**或**拆解子任务**，并支持**自定义编辑 Prompt**。
 
 基于 **Tauri 2.0 + Rust / System WebView2** 构建，冷启动秒开、低内存占用，支持**简体中文 / English**（默认跟随系统），同时原生集成 **Model Context Protocol (MCP)** 服务（`module.exe --mcp` 零 Node.js 依赖）。
 
@@ -138,7 +138,7 @@ Note: the portable build needs the WebView2 runtime (built into Windows 11; the 
 
 ### ✨ 核心特性
 
-- **🤖 AI 助手（自有 API 驱动）**：
+- **🤖 AI 助手（API 自备）**：
   - **多服务商接入与本地安全存储**：支持 OpenAI、DeepSeek、Gemini、Anthropic Claude、硅基流动、通义千问、Kimi、智谱 GLM、Ollama 本地模型及自定义 OpenAI 兼容接口；支持在线拉取模型列表；API Key 通过 Windows DPAPI 加密存储在本地，不随数据备份导出。
   - **AI 周报总结**：根据每周完成记录与备注一键生成周报总结，支持 Markdown 预览/编辑、纯文本复制，以及安全追加/替换到周报备注。
   - **AI 便签提取待办**：从备忘录中自动识别行动项、优先级与相对日期，预览确认归属项目后批量创建任务并关联来源便签。
