@@ -310,10 +310,10 @@ fn execute_tool(store: &mut DataStore, name: &str, args: Value) -> Result<Value,
             let task = Task {
                 id: String::new(),
                 content: content.to_string(),
-                deadline: args.get("deadline").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                start_date: args.get("startDate").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                deadline: opt_string_arg(&args, "deadline")?,
+                start_date: opt_string_arg(&args, "startDate")?,
                 notes: args.get("notes").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                priority: args.get("priority").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                priority: opt_string_arg(&args, "priority")?,
                 status: None,
                 parent_id: args.get("parentId").and_then(|v| v.as_str()).map(|s| s.to_string()),
                 order: None,
@@ -338,7 +338,16 @@ fn execute_tool(store: &mut DataStore, name: &str, args: Value) -> Result<Value,
         }
         "update_task" => {
             let id = args.get("id").and_then(|v| v.as_str()).ok_or("id is required")?;
-            let updates = args.get("updates").cloned().unwrap_or(args.clone());
+            let updates = match args.get("updates") {
+                Some(u) if !u.is_null() => u.clone(),
+                _ => {
+                    let mut flat = args.clone();
+                    if let Some(obj) = flat.as_object_mut() {
+                        obj.remove("updates");
+                    }
+                    flat
+                }
+            };
             let updated = store.update_task(id, updates)?;
             Ok(json!(updated))
         }
@@ -365,24 +374,26 @@ fn execute_tool(store: &mut DataStore, name: &str, args: Value) -> Result<Value,
             let mut no_date = Vec::new();
 
             for t in active {
-                if let Some(ref dl_str) = t.deadline {
-                    if let Ok(dl_date) = NaiveDate::parse_from_str(dl_str, "%Y-%m-%d") {
-                        let diff = (dl_date - today).num_days();
-                        if diff < 0 {
-                            overdue.push(t);
-                        } else if diff == 0 {
-                            today_tasks.push(t);
-                        } else if diff == 1 {
-                            tomorrow_tasks.push(t);
-                        } else if diff <= 7 {
-                            this_week.push(t);
-                        } else if diff <= 14 {
-                            next_week.push(t);
-                        } else {
-                            future.push(t);
-                        }
+                if let Some(dl_date) = t
+                    .deadline
+                    .as_deref()
+                    .map(str::trim)
+                    .and_then(|s| s.get(..10))
+                    .and_then(|prefix| NaiveDate::parse_from_str(prefix, "%Y-%m-%d").ok())
+                {
+                    let diff = (dl_date - today).num_days();
+                    if diff < 0 {
+                        overdue.push(t);
+                    } else if diff == 0 {
+                        today_tasks.push(t);
+                    } else if diff == 1 {
+                        tomorrow_tasks.push(t);
+                    } else if diff <= 7 {
+                        this_week.push(t);
+                    } else if diff <= 14 {
+                        next_week.push(t);
                     } else {
-                        no_date.push(t);
+                        future.push(t);
                     }
                 } else {
                     no_date.push(t);
@@ -422,12 +433,26 @@ fn execute_tool(store: &mut DataStore, name: &str, args: Value) -> Result<Value,
                     Ok(json!({ "total": notes.len(), "notes": notes }))
                 }
                 "create" => {
-                    let note = store.create_note(args)?;
+                    let mut input = args.clone();
+                    if let Some(obj) = input.as_object_mut() {
+                        obj.remove("action");
+                    }
+                    let note = store.create_note(input)?;
                     Ok(json!(note))
                 }
                 "update" => {
                     let id = args.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()).ok_or("id is required")?;
-                    let note = store.update_note(&id, args)?;
+                    let updates = if let Some(u) = args.get("updates") {
+                        u.clone()
+                    } else {
+                        let mut flat = args.clone();
+                        if let Some(obj) = flat.as_object_mut() {
+                            obj.remove("action");
+                            obj.remove("id");
+                        }
+                        flat
+                    };
+                    let note = store.update_note(&id, updates)?;
                     Ok(json!(note))
                 }
                 "delete" => {
@@ -439,6 +464,14 @@ fn execute_tool(store: &mut DataStore, name: &str, args: Value) -> Result<Value,
             }
         }
         _ => Err(format!("Unknown tool: {}", name)),
+    }
+}
+
+fn opt_string_arg(args: &Value, key: &str) -> Result<Option<String>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("{} must be a string", key)),
     }
 }
 
