@@ -5,7 +5,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 
 use crate::model::*;
 use crate::store::DataStore;
@@ -906,7 +906,7 @@ pub fn reminder_get_payload(state: State<AppState>, opts: Value) -> Value {
     let overdue_cap = opts
         .get("overdueCap")
         .and_then(|v| v.as_u64())
-        .map(|n| n as usize)
+        .map(|n| n.min(1000) as usize)
         .unwrap_or(REMINDER_OVERDUE_LIST_CAP);
     let empty_cheer = opts
         .get("emptyCheer")
@@ -969,14 +969,18 @@ pub fn reminder_get_payload(state: State<AppState>, opts: Value) -> Value {
         let Some(ref dl) = t.deadline else {
             continue;
         };
-        if dl.is_empty() {
+        let dl_trimmed = dl.trim();
+        let Some(prefix) = dl_trimmed.get(..10) else {
             continue;
-        }
-        if dl == &today_str {
+        };
+        let Ok(dl_date) = NaiveDate::parse_from_str(prefix, "%Y-%m-%d") else {
+            continue;
+        };
+        if dl_date == today_dt {
             bucket_today.push(t);
-        } else if dl == &tomorrow_str {
+        } else if dl_date == tomorrow_dt {
             bucket_tomorrow.push(t);
-        } else if dl.as_str() < today_str.as_str() {
+        } else if dl_date < today_dt {
             bucket_overdue.push(t);
         }
     }

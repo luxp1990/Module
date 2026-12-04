@@ -787,12 +787,103 @@ impl DataStore {
     }
 
     // ==================== Task Mutations ====================
+    fn canonical_priority(v: &Value) -> Result<Option<String>, String> {
+        match v {
+            Value::Null => Ok(None),
+            Value::String(s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return Ok(None);
+                }
+                let lower = trimmed.to_ascii_lowercase();
+                if matches!(lower.as_str(), "p1" | "p2" | "p3" | "p4") {
+                    Ok(Some(lower))
+                } else {
+                    Err("优先级无效，应为 p1-p4".to_string())
+                }
+            }
+            _ => Err("优先级必须是字符串或 null".to_string()),
+        }
+    }
+
+    fn normalize_task_date(v: &Value, label: &str) -> Result<Option<String>, String> {
+        match v {
+            Value::Null => Ok(None),
+            Value::String(s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return Ok(None);
+                }
+                let err = || format!("{}格式无效，应为 YYYY-MM-DD", label);
+                let date_part = trimmed.get(..10).ok_or_else(err)?;
+                let date_ok = date_part.bytes().enumerate().all(|(i, b)| {
+                    if i == 4 || i == 7 {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_digit()
+                    }
+                }) && NaiveDate::parse_from_str(date_part, "%Y-%m-%d").is_ok();
+                if !date_ok {
+                    return Err(err());
+                }
+                let rest = &trimmed[10..];
+                if !rest.is_empty() {
+                    let time_part = rest
+                        .strip_prefix('T')
+                        .or_else(|| rest.strip_prefix('t'))
+                        .ok_or_else(err)?;
+                    let bytes = time_part.as_bytes();
+                    let time_ok = match bytes.len() {
+                        5 => {
+                            bytes[0].is_ascii_digit()
+                                && bytes[1].is_ascii_digit()
+                                && bytes[2] == b':'
+                                && bytes[3].is_ascii_digit()
+                                && bytes[4].is_ascii_digit()
+                                && chrono::NaiveTime::parse_from_str(time_part, "%H:%M").is_ok()
+                        }
+                        8 => {
+                            bytes[0].is_ascii_digit()
+                                && bytes[1].is_ascii_digit()
+                                && bytes[2] == b':'
+                                && bytes[3].is_ascii_digit()
+                                && bytes[4].is_ascii_digit()
+                                && bytes[5] == b':'
+                                && bytes[6].is_ascii_digit()
+                                && bytes[7].is_ascii_digit()
+                                && chrono::NaiveTime::parse_from_str(time_part, "%H:%M:%S").is_ok()
+                        }
+                        _ => false,
+                    };
+                    if !time_ok {
+                        return Err(err());
+                    }
+                }
+                Ok(Some(s.to_string()))
+            }
+            _ => Err(format!("{}必须是字符串或 null", label)),
+        }
+    }
+
+    fn normalize_opt_string_priority(priority: &Option<String>) -> Result<Option<String>, String> {
+        let v = priority.as_deref().map(|s| Value::String(s.to_string())).unwrap_or(Value::Null);
+        Self::canonical_priority(&v)
+    }
+
+    fn normalize_opt_string_date(date: &Option<String>, label: &str) -> Result<Option<String>, String> {
+        let v = date.as_deref().map(|s| Value::String(s.to_string())).unwrap_or(Value::Null);
+        Self::normalize_task_date(&v, label)
+    }
+
     fn create_task_inner(&mut self, mut task: Task) -> Result<Task, String> {
         if task.id.is_empty() {
             task.id = Uuid::new_v4().to_string();
         }
 
         if task.content.trim().is_empty() { return Err("任务内容不能为空".into()); }
+        task.priority = Self::normalize_opt_string_priority(&task.priority)?;
+        task.deadline = Self::normalize_opt_string_date(&task.deadline, "截止日期")?;
+        task.start_date = Self::normalize_opt_string_date(&task.start_date, "开始日期")?;
 
         // Validate hierarchy limit
         if let Some(ref pid) = task.parent_id {
@@ -824,11 +915,16 @@ impl DataStore {
     }
 
     fn batch_create_tasks_inner(&mut self, tasks: Vec<Task>) -> Result<Vec<Task>, String> {
-        let mut created = Vec::new();
-        self.push_undo("批量创建任务");
+        let mut prepared = Vec::with_capacity(tasks.len());
         let now = Utc::now().to_rfc3339();
 
         for mut t in tasks {
+            if t.content.trim().is_empty() {
+                return Err("任务内容不能为空".into());
+            }
+            t.priority = Self::normalize_opt_string_priority(&t.priority)?;
+            t.deadline = Self::normalize_opt_string_date(&t.deadline, "截止日期")?;
+            t.start_date = Self::normalize_opt_string_date(&t.start_date, "开始日期")?;
             if t.id.is_empty() {
                 t.id = Uuid::new_v4().to_string();
             }
@@ -837,12 +933,14 @@ impl DataStore {
             }
             t.updated_at = Some(now.clone());
             t.completed = false;
-            created.push(t.clone());
-            self.data.tasks.push(t);
+            prepared.push(t);
         }
 
+        self.push_undo("批量创建任务");
+        let created = prepared.clone();
+        self.data.tasks.extend(prepared);
+
         Self::validate_tasks(&self.data.tasks)?;
-        if created.iter().any(|t| t.content.trim().is_empty()) { return Err("任务内容不能为空".into()); }
         if self.data.config.auto_plan {
             let seeds: Vec<(String, bool)> = created.iter().map(|t| (t.id.clone(), false)).collect();
             self.propagate_dates_from_seeds(seeds);
@@ -853,33 +951,110 @@ impl DataStore {
 
     fn update_task_inner(&mut self, id: &str, updates: Value) -> Result<Task, String> {
         let task_idx = self.data.tasks.iter().position(|t| t.id == id).ok_or_else(|| "Task not found".to_string())?;
+        let Value::Object(map) = updates else {
+            return Err("更新内容必须是对象".into());
+        };
+
+        let mut staged_content: Option<String> = None;
+        let mut staged_notes: Option<Option<String>> = None;
+        let mut staged_deadline: Option<Option<String>> = None;
+        let mut staged_start_date: Option<Option<String>> = None;
+        let mut staged_priority: Option<Option<String>> = None;
+        let mut staged_status: Option<Option<String>> = None;
+        let mut staged_order: Option<Option<Value>> = None;
+        let mut staged_parent_id: Option<Option<String>> = None;
+
+        for (k, v) in map {
+            match k.as_str() {
+                "content" => {
+                    let s = v.as_str().ok_or_else(|| "任务内容必须是字符串".to_string())?;
+                    if s.trim().is_empty() {
+                        return Err("任务内容不能为空".into());
+                    }
+                    staged_content = Some(s.to_string());
+                }
+                "notes" => {
+                    let notes = if v.is_null() {
+                        None
+                    } else if let Some(s) = v.as_str() {
+                        Some(s.to_string())
+                    } else {
+                        return Err("备注必须是字符串或 null".into());
+                    };
+                    staged_notes = Some(notes);
+                }
+                "deadline" => {
+                    staged_deadline = Some(Self::normalize_task_date(&v, "截止日期")?);
+                }
+                "startDate" => {
+                    staged_start_date = Some(Self::normalize_task_date(&v, "开始日期")?);
+                }
+                "priority" => {
+                    staged_priority = Some(Self::canonical_priority(&v)?);
+                }
+                "status" => {
+                    let status = if v.is_null() {
+                        None
+                    } else if let Some(s) = v.as_str() {
+                        Some(s.to_string())
+                    } else {
+                        return Err("状态必须是字符串或 null".into());
+                    };
+                    staged_status = Some(status);
+                }
+                "order" => {
+                    if !v.as_f64().is_some_and(f64::is_finite) {
+                        return Err("排序值必须是有限数字".into());
+                    }
+                    staged_order = Some(Some(v));
+                }
+                "parentId" => {
+                    let np = if v.is_null() {
+                        None
+                    } else if let Some(s) = v.as_str() {
+                        Some(s.to_string())
+                    } else {
+                        return Err("父任务 ID 必须是字符串或 null".into());
+                    };
+                    staged_parent_id = Some(np);
+                }
+                "id" | "completed" | "completedAt" | "createdAt" | "updatedAt" => {}
+                _ => return Err(format!("未知字段: {}", k)),
+            }
+        }
+
         self.push_undo("更新任务");
 
         let old_parent = self.data.tasks[task_idx].parent_id.clone();
         let mut new_parent_changed = false;
 
-        if let Value::Object(map) = updates {
+        {
             let task = &mut self.data.tasks[task_idx];
-            for (k, v) in map {
-                match k.as_str() {
-                    "content" => if let Some(s) = v.as_str() { task.content = s.to_string(); },
-                    "notes" => task.notes = v.as_str().map(|s| s.to_string()),
-                    "deadline" => task.deadline = v.as_str().map(|s| s.to_string()),
-                    "startDate" => task.start_date = v.as_str().map(|s| s.to_string()),
-                    "priority" => task.priority = v.as_str().map(|s| s.to_string()),
-                    "status" => task.status = v.as_str().map(|s| s.to_string()),
-                    "order" => task.order = Some(v.clone()),
-                    "parentId" => {
-                        let np = v.as_str().map(|s| s.to_string());
-                        if np != task.parent_id {
-                            task.parent_id = np;
-                            new_parent_changed = true;
-                        }
-                    }
-                    "id" | "completed" | "completedAt" | "createdAt" | "updatedAt" => {},
-                    _ => {
-                        task.extra.insert(k, v);
-                    }
+            if let Some(c) = staged_content {
+                task.content = c;
+            }
+            if let Some(n) = staged_notes {
+                task.notes = n;
+            }
+            if let Some(d) = staged_deadline {
+                task.deadline = d;
+            }
+            if let Some(sd) = staged_start_date {
+                task.start_date = sd;
+            }
+            if let Some(p) = staged_priority {
+                task.priority = p;
+            }
+            if let Some(st) = staged_status {
+                task.status = st;
+            }
+            if let Some(o) = staged_order {
+                task.order = o;
+            }
+            if let Some(np) = staged_parent_id {
+                if np != task.parent_id {
+                    task.parent_id = np;
+                    new_parent_changed = true;
                 }
             }
             task.updated_at = Some(Utc::now().to_rfc3339());
@@ -1078,13 +1253,14 @@ impl DataStore {
     }
 
     fn batch_set_priority_inner(&mut self, ids: Vec<String>, priority: Option<&str>) -> Result<usize, String> {
+        let normalized = Self::normalize_opt_string_priority(&priority.map(str::to_string))?;
         self.push_undo("批量设置优先级");
         let now = Utc::now().to_rfc3339();
         let mut count = 0;
 
         for id in ids {
             if let Some(t) = self.data.tasks.iter_mut().find(|t| t.id == id) {
-                t.priority = priority.filter(|p| !p.is_empty()).map(str::to_string);
+                t.priority = normalized.clone();
                 t.updated_at = Some(now.clone());
                 count += 1;
             }
@@ -1147,19 +1323,44 @@ impl DataStore {
     }
 
     fn reorder_tasks_inner(&mut self, items: Vec<Value>) -> Result<bool, String> {
+        let mut staged: Vec<(usize, Option<Option<String>>, Option<Value>)> = Vec::with_capacity(items.len());
+        for item in items {
+            let obj = item.as_object().ok_or("排序项必须是对象")?;
+            let id = obj.get("id").and_then(Value::as_str).ok_or("缺少任务 ID")?;
+            let task_idx = self.data.tasks.iter().position(|t| t.id == id).ok_or("任务不存在")?;
+            let new_parent = if let Some(parent) = obj.get("parentId") {
+                if !parent.is_null() && !parent.is_string() {
+                    return Err("父任务 ID 无效".into());
+                }
+                Some(parent.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+            } else {
+                None
+            };
+            let new_order = if let Some(order) = obj.get("order") {
+                if !order.as_f64().is_some_and(f64::is_finite) {
+                    return Err("排序值必须是有限数字".into());
+                }
+                Some(order.clone())
+            } else {
+                None
+            };
+            staged.push((task_idx, new_parent, new_order));
+        }
+
         let mut affected_parents: HashSet<Option<String>> = HashSet::new();
         self.push_undo("重新排序任务");
-        for item in items {
-            let id = item.get("id").and_then(Value::as_str).ok_or("缺少任务 ID")?;
-            let task = self.data.tasks.iter_mut().find(|t| t.id == id).ok_or("任务不存在")?;
+        let now = Utc::now().to_rfc3339();
+        for (task_idx, new_parent, new_order) in staged {
+            let task = &mut self.data.tasks[task_idx];
             affected_parents.insert(task.parent_id.clone());
-            if let Some(parent) = item.get("parentId") {
-                if !parent.is_null() && !parent.is_string() { return Err("父任务 ID 无效".into()); }
-                task.parent_id = parent.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+            if let Some(np) = new_parent {
+                task.parent_id = np;
             }
-            if let Some(order) = item.get("order") { task.order = Some(order.clone()); }
+            if let Some(o) = new_order {
+                task.order = Some(o);
+            }
             affected_parents.insert(task.parent_id.clone());
-            task.updated_at = Some(Utc::now().to_rfc3339());
+            task.updated_at = Some(now.clone());
         }
         Self::validate_tasks(&self.data.tasks)?;
         self.renormalize_affected_sibling_orders(&affected_parents);
@@ -1440,23 +1641,65 @@ impl DataStore {
     }
 
     fn update_note_inner(&mut self, id: &str, updates: Value) -> Result<Note, String> {
+        let note_idx = self.data.notes.iter().position(|n| n.id == id).ok_or("备忘录不存在")?;
+        let Value::Object(map) = updates else {
+            return Err("更新内容必须是对象".into());
+        };
+
+        let mut staged_content: Option<String> = None;
+        let mut staged_color: Option<String> = None;
+        let mut staged_pinned: Option<bool> = None;
+        let mut staged_order: Option<Option<i64>> = None;
+
+        for (k, v) in map {
+            match k.as_str() {
+                "content" => {
+                    if v.is_null() {
+                        staged_content = Some(String::new());
+                    } else if let Some(c) = v.as_str() {
+                        staged_content = Some(c.trim().to_string());
+                    } else {
+                        return Err("便签内容必须是字符串或 null".into());
+                    }
+                }
+                "color" => {
+                    if v.is_null() {
+                        staged_color = Some("default".to_string());
+                    } else if let Some(col) = v.as_str() {
+                        staged_color = Some(col.to_string());
+                    } else {
+                        return Err("便签颜色必须是字符串或 null".into());
+                    }
+                }
+                "pinned" => {
+                    let p = v.as_bool().ok_or_else(|| "置顶状态必须是布尔值".to_string())?;
+                    staged_pinned = Some(p);
+                }
+                "order" => {
+                    let o = v.as_i64().ok_or_else(|| "排序值必须是整数".to_string())?;
+                    staged_order = Some(Some(o));
+                }
+                "id" | "createdAt" | "updatedAt" => {}
+                _ => return Err(format!("未知字段: {}", k)),
+            }
+        }
+
         self.push_snapshot("更新便签", UndoSnapshot::Notes(self.data.notes.clone()));
-        let note = self.data.notes.iter_mut().find(|n| n.id == id).ok_or("备忘录不存在")?;
-        if let Some(c) = updates.get("content").and_then(|v| v.as_str()) {
-            note.content = c.trim().to_string();
+        let note = &mut self.data.notes[note_idx];
+        if let Some(c) = staged_content {
+            note.content = c;
         }
-        if let Some(col) = updates.get("color").and_then(|v| v.as_str()) {
-            note.color = col.to_string();
+        if let Some(col) = staged_color {
+            note.color = col;
         }
-        if let Some(p) = updates.get("pinned").and_then(|v| v.as_bool()) {
+        if let Some(p) = staged_pinned {
             note.pinned = p;
         }
-        if let Some(o) = updates.get("order").and_then(|v| v.as_i64()) {
-            note.order = Some(o);
+        if let Some(o) = staged_order {
+            note.order = o;
         }
         note.updated_at = Utc::now().to_rfc3339();
-        let note = note.clone();
-        Ok(note)
+        Ok(note.clone())
     }
 
     fn delete_note_inner(&mut self, id: &str) -> Result<bool, String> {
@@ -1471,13 +1714,18 @@ impl DataStore {
     }
 
     fn reorder_notes_inner(&mut self, items: Vec<Value>) -> Result<bool, String> {
-        self.push_snapshot("排序便签", UndoSnapshot::Notes(self.data.notes.clone()));
+        let mut staged: Vec<(usize, i64)> = Vec::with_capacity(items.len());
         for item in items {
-            if let (Some(id), Some(order)) = (item.get("id").and_then(|v| v.as_str()), item.get("order").and_then(|v| v.as_i64())) {
-                if let Some(n) = self.data.notes.iter_mut().find(|n| n.id == id) {
-                    n.order = Some(order);
-                }
-            }
+            let obj = item.as_object().ok_or("排序项必须是对象")?;
+            let id = obj.get("id").and_then(Value::as_str).ok_or("缺少便签 ID")?;
+            let note_idx = self.data.notes.iter().position(|n| n.id == id).ok_or("便签不存在")?;
+            let order = obj.get("order").and_then(Value::as_i64).ok_or("排序值必须是整数")?;
+            staged.push((note_idx, order));
+        }
+
+        self.push_snapshot("排序便签", UndoSnapshot::Notes(self.data.notes.clone()));
+        for (note_idx, order) in staged {
+            self.data.notes[note_idx].order = Some(order);
         }
         Ok(true)
     }
@@ -1488,36 +1736,85 @@ impl DataStore {
     }
 
     fn update_config_inner(&mut self, updates: Value) -> Result<AppConfig, String> {
-        if let Value::Object(map) = updates {
-            for (k, v) in map {
-                match k.as_str() {
-                    "taskRetentionDays" => if let Some(n) = v.as_i64() { self.data.config.task_retention_days = n; },
-                    "reportRetentionWeeks" => if let Some(n) = v.as_i64() { self.data.config.report_retention_weeks = n.clamp(5, 22); },
-                    "autoPlan" => if let Some(b) = v.as_bool() { self.data.config.auto_plan = b; },
-                    "theme" => if let Some(s) = v.as_str() { self.data.config.theme = s.to_string(); },
-                    "language" => if let Some(s) = v.as_str() {
-                        if matches!(s, "auto" | "zh-CN" | "en-US") {
-                            self.data.config.language = s.to_string();
-                        }
-                    },
-                    "projectScopeIds" => {
-                        if let Some(arr) = v.as_array() {
-                            self.data.config.project_scope_ids = arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
-                        }
+        let Value::Object(map) = updates else {
+            return Err("配置更新必须是对象".into());
+        };
+        for (k, v) in map {
+            match k.as_str() {
+                "taskRetentionDays" => {
+                    let n = v.as_i64().ok_or_else(|| "任务保留天数必须是非负整数".to_string())?;
+                    if n < 0 {
+                        return Err("任务保留天数不能为负数".to_string());
                     }
-                    "widgetProjectScopeIds" => {
-                        if let Some(arr) = v.as_array() {
-                            self.data.config.widget_project_scope_ids = arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
-                        }
+                    self.data.config.task_retention_days = n;
+                }
+                "reportRetentionWeeks" => {
+                    let n = v.as_i64().ok_or_else(|| "周报保留周数必须是整数".to_string())?;
+                    self.data.config.report_retention_weeks = n.clamp(5, 22);
+                }
+                "autoPlan" => {
+                    let b = v.as_bool().ok_or_else(|| "自动规划开关必须是布尔值".to_string())?;
+                    self.data.config.auto_plan = b;
+                }
+                "theme" => {
+                    let s = v.as_str().ok_or_else(|| "主题必须是字符串".to_string())?;
+                    if !matches!(s, "light" | "dark") {
+                        return Err("主题无效，应为 light 或 dark".to_string());
                     }
-                    "lastView" => if let Some(s) = v.as_str() { self.data.config.last_view = s.to_string(); },
-                    "dailyReminderEnabled" => if let Some(b) = v.as_bool() { self.data.config.daily_reminder_enabled = b; },
-                    "dailyReminderHour" => if let Some(h) = v.as_u64() { self.data.config.daily_reminder_hour = h as u32; },
-                    "dailyReminderMinute" => if let Some(m) = v.as_u64() { self.data.config.daily_reminder_minute = m as u32; },
-                    "lastDailyReminderDate" => self.data.config.last_daily_reminder_date = v.as_str().map(|s| s.to_string()),
-                    _ => {
-                        self.data.config.extra.insert(k, v);
+                    self.data.config.theme = s.to_string();
+                }
+                "language" => {
+                    let s = v.as_str().ok_or_else(|| "语言必须是字符串".to_string())?;
+                    if !matches!(s, "auto" | "zh-CN" | "en-US") {
+                        return Err("语言无效，应为 auto、zh-CN 或 en-US".to_string());
                     }
+                    self.data.config.language = s.to_string();
+                }
+                "projectScopeIds" => {
+                    let arr = v.as_array().ok_or_else(|| "项目范围必须是字符串数组".to_string())?;
+                    let mut ids = Vec::with_capacity(arr.len());
+                    for x in arr {
+                        let s = x.as_str().ok_or_else(|| "项目范围元素必须是字符串".to_string())?;
+                        ids.push(s.to_string());
+                    }
+                    self.data.config.project_scope_ids = ids;
+                }
+                "widgetProjectScopeIds" => {
+                    let arr = v.as_array().ok_or_else(|| "小组件项目范围必须是字符串数组".to_string())?;
+                    let mut ids = Vec::with_capacity(arr.len());
+                    for x in arr {
+                        let s = x.as_str().ok_or_else(|| "小组件项目范围元素必须是字符串".to_string())?;
+                        ids.push(s.to_string());
+                    }
+                    self.data.config.widget_project_scope_ids = ids;
+                }
+                "lastView" => {
+                    let s = v.as_str().ok_or_else(|| "上次视图必须是字符串".to_string())?;
+                    self.data.config.last_view = s.to_string();
+                }
+                "dailyReminderEnabled" => {
+                    let b = v.as_bool().ok_or_else(|| "每日提醒开关必须是布尔值".to_string())?;
+                    self.data.config.daily_reminder_enabled = b;
+                }
+                "dailyReminderHour" => {
+                    let h = v.as_u64().ok_or_else(|| "每日提醒小时必须是 0-23 的整数".to_string())?;
+                    self.data.config.daily_reminder_hour = h.min(23) as u32;
+                }
+                "dailyReminderMinute" => {
+                    let m = v.as_u64().ok_or_else(|| "每日提醒分钟必须是 0-59 的整数".to_string())?;
+                    self.data.config.daily_reminder_minute = m.min(59) as u32;
+                }
+                "lastDailyReminderDate" => {
+                    if v.is_null() {
+                        self.data.config.last_daily_reminder_date = None;
+                    } else if let Some(s) = v.as_str() {
+                        self.data.config.last_daily_reminder_date = Some(s.to_string());
+                    } else {
+                        return Err("上次提醒日期必须是字符串或 null".to_string());
+                    }
+                }
+                _ => {
+                    self.data.config.extra.insert(k, v);
                 }
             }
         }
