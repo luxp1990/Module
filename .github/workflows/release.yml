@@ -59,5 +59,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ver = (Get-Content package.json | ConvertFrom-Json).version
-          $notes = "Module v$ver - Tauri desktop task manager (nested tasks / deadlines / drag reorder / desktop widget / Gantt chart and weekly reports). This release adds the built-in BYO-API AI assistant and zh-CN/en-US bilingual UI, plus the AI-module fixes verified on Windows (cargo test 54 passed)."
+          $notes = "Module v$ver - Tauri desktop task manager. This release hardens input validation across the app: strict config checks, canonical priority/date handling, validate-before-write updates and reordering, date-based reminder/MCP deadline bucketing, and MCP envelope handling fixes. Verified with cargo test --lib (58 passed; 2 pre-existing DPAPI environment failures in ai::tests under non-interactive sessions)."
           gh release create "v$ver" --title "Module v$ver" --notes $notes "dist/Module Setup $ver.exe" "dist/v$ver/Module-$ver-win.zip"
