@@ -98,8 +98,20 @@
   }
   .btn:hover { background: #475569; }
 </style>
+<link rel="stylesheet" href="app-ui-style.css" />
 </head>
 <body>
+<script>
+/* 与主窗口相同：localStorage theme 只作首屏防闪，随后以 config.theme 为准 */
+(function () {
+  try {
+    var theme = localStorage.getItem('theme');
+    if (theme === 'dark' || theme === 'light') {
+      document.body.classList.toggle('theme-dark', theme === 'dark');
+    }
+  } catch (e) {}
+})();
+</script>
   <div class="hdr">
     <h1 id="title" data-i18n="reminder.title">任务提醒</h1>
     <div class="sub" id="subtitle"></div>
@@ -110,6 +122,7 @@
   </div>
 <script src="api-bridge.js"></script>
 <script src="i18n.js"></script>
+<script src="page-theme.js"></script>
 <script>
   const _api = window.api;
   const I18n = window.ModuleApp && window.ModuleApp.I18n;
@@ -232,6 +245,7 @@
 
   if (_api && _api.config && _api.config.get) {
     _api.config.get().then(cfg => {
+      if (window.applyPageTheme) window.applyPageTheme(cfg && cfg.theme);
       if (I18n) {
         const prevLocale = I18n.getLocale();
         const nextLocale = I18n.setLocale((cfg && cfg.language) || 'auto');
@@ -243,10 +257,14 @@
 
   _api.onDataChange?.((data) => {
     const patch = data && data.patch;
+    if (patch && patch.action === 'CONFIG_UPDATED' && patch.payload && window.applyPageTheme) {
+      window.applyPageTheme(patch.payload.theme);
+    }
     if (patch && patch.action === 'CONFIG_UPDATED' && patch.payload && patch.payload.language !== undefined && I18n) {
       I18n.setLocale(patch.payload.language);
     } else if (!patch && _api && _api.config && _api.config.get) {
       _api.config.get().then(cfg => {
+        if (window.applyPageTheme) window.applyPageTheme(cfg && cfg.theme);
         if (I18n && cfg && cfg.language !== undefined) {
           I18n.setLocale(cfg.language);
         }
