@@ -264,8 +264,20 @@
   .toast.error { background: #ef4444; }
   .toast.show { opacity: 1; }
 </style>
+<link rel="stylesheet" href="app-ui-style.css" />
 </head>
 <body>
+<script>
+/* 与主窗口相同：localStorage theme 只作首屏防闪，随后以 config.theme 为准 */
+(function () {
+  try {
+    var theme = localStorage.getItem('theme');
+    if (theme === 'dark' || theme === 'light') {
+      document.body.classList.toggle('theme-dark', theme === 'dark');
+    }
+  } catch (e) {}
+})();
+</script>
 
 <h2><span aria-hidden="true">⚙️ </span><span data-i18n="settings.title">应用设置</span></h2>
 
@@ -390,6 +402,7 @@
 
 <script src="api-bridge.js"></script>
 <script src="i18n.js"></script>
+<script src="page-theme.js"></script>
 <script>
   const _api = window.api;
   const I18n = window.ModuleApp && window.ModuleApp.I18n;
@@ -815,6 +828,7 @@
       keyText.textContent = formatKey(currentKey);
 
       const cfgResult = await _api.config.get();
+      if (window.applyPageTheme) window.applyPageTheme(cfgResult && cfgResult.theme);
       applyAppConfigToForm(cfgResult);
 
       if (_api.ai && typeof _api.ai.getConfig === 'function') {
@@ -850,9 +864,13 @@
       const patch = msg && msg.patch ? msg.patch : msg;
       if (patch && patch.action === 'CONFIG_UPDATED') {
         if (patch.payload) {
+          if (window.applyPageTheme) window.applyPageTheme(patch.payload.theme);
           applyAppConfigToForm(patch.payload);
         } else {
-          _api.config.get().then(applyAppConfigToForm).catch(console.error);
+          _api.config.get().then(cfg => {
+            if (window.applyPageTheme) window.applyPageTheme(cfg && cfg.theme);
+            applyAppConfigToForm(cfg);
+          }).catch(console.error);
         }
       }
     });
