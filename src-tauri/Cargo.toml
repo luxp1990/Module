@@ -1,6 +1,6 @@
 [package]
 name = "module"
-version = "2.2.3"
+version = "2.2.4"
 description = "Module - 个人任务管理系统"
 authors = ["Module Team"]
 license = ""
