@@ -106,8 +106,9 @@
       blocked: I18n?.t('status.blocked') || '阻塞',
       review: I18n?.t('status.review') || '审核中',
     };
+    const pDots = window.ModuleApp.Constants.PRIORITY_EMOJIS;
     const pBadge = task.priority
-      ? '<span class="task-priority-badge ' + escapeHtml(String(task.priority)) + '">🔴 ' + escapeHtml(String(pLabels[task.priority] || task.priority)) + '</span>'
+      ? '<span class="task-priority-badge ' + escapeHtml(String(task.priority)) + '">' + (pDots[task.priority] || '🔴') + ' ' + escapeHtml(String(pLabels[task.priority] || task.priority)) + '</span>'
       : '';
     const sBadge = task.status
       ? '<span class="task-status-badge ' + escapeHtml(String(task.status)) + '">' + escapeHtml(String(sLabels[task.status] || task.status)) + '</span>'

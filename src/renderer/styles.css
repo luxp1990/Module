@@ -1128,6 +1128,8 @@ body.theme-dark .gantt-row.selected .gantt-task-name { background: var(--primary
   background: var(--warning-bg);
   color: #92400e;
 }
+body.theme-dark .gantt-task-deadline-badge.danger { color: #fca5a5; }
+body.theme-dark .gantt-task-deadline-badge.warning { color: #fcd34d; }
 .gantt-task-no-date-hint {
   font-size: 9px;
   color: var(--fg-soft);
