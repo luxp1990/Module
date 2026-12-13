@@ -2180,6 +2180,42 @@ body.theme-dark .task-status-badge.todo { background: #334155; color: #94a3b8; }
   transform: scale(1.02);
   transition: all 0.12s;
 }
+/* ==================== 异步视图加载占位（与 module-web 对齐） ==================== */
+.app-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 72px 20px;
+  color: var(--fg-soft);
+}
+.app-loading-spinner {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 3px solid var(--line);
+  border-top-color: var(--primary);
+  animation: appLoadingSpin 0.8s linear infinite;
+}
+@keyframes appLoadingSpin { to { transform: rotate(360deg); } }
+.app-loading-text { font-size: 13px; }
+
+.task-row.drag-over-child::after {
+  content: attr(data-drop-hint);
+  position: absolute;
+  right: 10px;
+  top: -11px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 1px 9px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 6;
+  box-shadow: 0 2px 8px rgba(31,36,48,.25);
+}
 .task-row.drag-over-invalid {
   box-shadow: inset 0 0 0 2px var(--danger) !important;
   background: var(--danger-bg) !important;

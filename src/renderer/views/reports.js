@@ -201,6 +201,10 @@
       } catch (error) {
         if (version === this._renderVersion) {
           window.ModuleApp.Toast?.show(_t('toast.loadFailed', { error: error.message || error }, '周报读取失败: ' + (error.message || error), 'Failed to load reports: ' + (error.message || error)), 'error');
+          // 切视图占位在屏时读取失败：换成错误空态，别让「加载中...」永久停留
+          if (container.querySelector('.app-loading')) {
+            container.innerHTML = `<div class="empty-state"><div class="empty-state-icon">⚠️</div><div class="empty-state-title">${_t('toast.loadFailed', { error: error.message || error }, '周报读取失败: ' + (error.message || error), 'Failed to load reports: ' + (error.message || error))}</div></div>`;
+          }
         }
         return;
       }

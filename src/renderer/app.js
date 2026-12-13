@@ -281,6 +281,7 @@ const CoreServices = {
   switchView(view) {
     const State = window.ModuleApp.State;
     const s = State.state;
+    const prevView = s.view;
     if (s.view === 'notes') window.ModuleApp.NotesView.captureDrafts?.();
     if (s.view === 'reports' && view !== 'reports') window.ModuleApp.ReportsView.cancelRender?.();
 
@@ -295,6 +296,14 @@ const CoreServices = {
 
     const vc = document.getElementById('viewContainer');
     if (vc) vc.classList.toggle('view-gantt', view === 'gantt');
+
+    // 与 module-web 对齐：异步视图（桌面为甘特/周报，均 await 本地 IPC 取数）
+    // 只在数据到位后才写屏，切换瞬间先换成加载占位，避免旧视图内容顶着
+    // 新标题停留；同步视图（层级/截止/已完成/备忘）同帧出内容，不走占位。
+    const ASYNC_VIEWS = ['gantt', 'reports'];
+    if (vc && view !== prevView && ASYNC_VIEWS.includes(view)) {
+      vc.innerHTML = `<div class="app-loading"><div class="app-loading-spinner"></div><div class="app-loading-text">${tr('common.loading', '加载中...')}</div></div>`;
+    }
 
     if (view === 'completed') {
       localStorage.setItem('lastReadCompletedTime', new Date().toISOString());

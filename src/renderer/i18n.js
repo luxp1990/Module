@@ -112,6 +112,7 @@
         empty: '暂无任务，点击“+ 新建任务”开始吧',
         emptyFiltered: '当前筛选条件下没有任务',
         addSubtask: '添加子任务',
+        createFirst: '＋ 创建第一个任务',
         expandAll: '全部展开',
         collapseAll: '全部收起',
         dragHint: '拖拽调整顺序或层级',
@@ -253,6 +254,7 @@
       contextMenu: {
         edit: '编辑任务',
         addSubtask: '添加子任务',
+        promote: '提升一级',
         complete: '标记完成',
         uncomplete: '恢复待办',
         aiBreakdown: 'AI 拆解子任务',
@@ -282,6 +284,10 @@
         cancel: '取消选择',
       },
 
+      drag: {
+        willBecomeChild: '将成为子任务',
+      },
+
       toast: {
         saveSuccess: '保存成功',
         saveFailed: '保存失败：{error}',
@@ -291,6 +297,7 @@
         taskUpdated: '任务已更新',
         taskCompleted: '任务已完成',
         taskUncompleted: '任务已恢复为待办',
+        taskPromoted: '已提升一级',
         undoSuccess: '已撤销：{action}',
         undoEmpty: '没有可撤销的操作',
         undoFailed: '撤销失败：{error}',
@@ -504,6 +511,7 @@
         empty: 'No tasks yet. Click "+ Add" to get started.',
         emptyFiltered: 'No tasks match the current filter.',
         addSubtask: 'Add Subtask',
+        createFirst: '＋ Create your first task',
         expandAll: 'Expand All',
         collapseAll: 'Collapse All',
         dragHint: 'Drag to reorder or nest',
@@ -645,6 +653,7 @@
       contextMenu: {
         edit: 'Edit Task',
         addSubtask: 'Add Subtask',
+        promote: 'Promote One Level',
         complete: 'Mark Complete',
         uncomplete: 'Mark To Do',
         aiBreakdown: 'AI Break Down',
@@ -674,6 +683,10 @@
         cancel: 'Clear Selection',
       },
 
+      drag: {
+        willBecomeChild: 'Will become a subtask',
+      },
+
       toast: {
         saveSuccess: 'Saved successfully',
         saveFailed: 'Failed to save: {error}',
@@ -683,6 +696,7 @@
         taskUpdated: 'Task updated',
         taskCompleted: 'Task completed',
         taskUncompleted: 'Task restored to To Do',
+        taskPromoted: 'Promoted one level',
         undoSuccess: 'Undone: {action}',
         undoEmpty: 'Nothing to undo',
         undoFailed: 'Undo failed: {error}',

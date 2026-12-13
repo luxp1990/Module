@@ -135,14 +135,28 @@
           : (scoped
             ? _t('hierarchy.emptyScopedHint', null, '点右上角「+ 添加」或在底部输入在本项目下新建', 'Click "+ Add" or type below to create a task in this project')
             : _t('hierarchy.empty', null, '点右上角「+ 添加」或在底部输入内容回车创建', 'No tasks yet. Click "+ Add" to get started.'));
+        // 与 module-web 对齐：非搜索空态给「创建第一个任务」CTA（搜索无结果时不给，避免误导新建）
+        const showCreateCta = !search;
         const emptyHtml = `
           <div class="empty-state">
             <div class="empty-state-icon">${search ? '🔍' : '📋'}</div>
             <div class="empty-state-title">${emptyTitle}</div>
             <div class="empty-state-hint">${emptyHint}</div>
+            ${showCreateCta ? `<div style="margin-top:14px;"><button class="btn btn-primary" data-empty-create="1">${_t('hierarchy.createFirst', null, '＋ 创建第一个任务', '＋ Create your first task')}</button></div>` : ''}
           </div>`;
         if (window.ModuleApp._renderRoot) window.ModuleApp._renderRoot(container, emptyHtml);
         else container.innerHTML = emptyHtml;
+        if (showCreateCta) {
+          container.querySelector('[data-empty-create]')?.addEventListener('click', () => {
+            // 桌面既有创建流程：聚焦底栏快速输入（清选中、按项目作用域默认落点）
+            if (window.ModuleApp.TaskController?.focusQuickCreate) {
+              window.ModuleApp.TaskController.focusQuickCreate({ asRoot: true });
+            } else {
+              const qi = document.getElementById('quickInput');
+              if (qi) { qi.scrollIntoView({ block: 'nearest' }); qi.focus(); }
+            }
+          });
+        }
         return;
       }
 
