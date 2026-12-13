@@ -51,11 +51,13 @@
   }
 
   function unifiedDeadlineSort(a, b, hierarchyOrder) {
-    const d = toDeadlineTs(a.deadline) - toDeadlineTs(b.deadline);
-    if (d !== 0) return d;
-    const ha = hierarchyOrder.has(a.id) ? hierarchyOrder.get(a.id) : Infinity;
-    const hb = hierarchyOrder.has(b.id) ? hierarchyOrder.get(b.id) : Infinity;
-    return ha - hb;
+    const da = toDeadlineTs(a.deadline);
+    const db = toDeadlineTs(b.deadline);
+    if (da !== db) return da < db ? -1 : 1;
+    const ha = hierarchyOrder.get(a.id) ?? Infinity;
+    const hb = hierarchyOrder.get(b.id) ?? Infinity;
+    if (ha === hb) return 0;
+    return ha < hb ? -1 : 1;
   }
 
   window.ModuleApp = window.ModuleApp || {};

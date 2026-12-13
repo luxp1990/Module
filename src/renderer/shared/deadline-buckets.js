@@ -135,7 +135,8 @@
       : totalAll;
 
     let emptyMessage = null;
-    if (totalVisible === 0 && overdueMore === 0) {
+    // Hidden overdue rows must not suppress the near-mode empty state.
+    if (totalVisible === 0 && (mode === 'near' || overdueMore === 0)) {
       if (mode === 'full' && emptyCheer) {
         emptyMessage = isEn ? 'All tasks are completed, time to wrap up!' : '所有任务都已完成，快下班吧！';
       } else if (mode === 'near') {
