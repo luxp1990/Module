@@ -857,3 +857,71 @@ body.theme-light .widget .quick-add {
 .widget .note-item {
   border-radius: 10px !important;
 }
+
+/* ---------- 层级树连线 + 层级标签 + 行内图标对比（grokbot 2026-12-10 UI 建议） ---------- */
+/* 连线专用色：--line-strong 在本文件被重定义为很淡的边框色（浅 #d7e0ea / 深 28%），
+   直接用会让 2px 连线几乎看不见，故单独给一档更实的颜色。 */
+:root {
+  --tree-line: rgba(100, 116, 139, 0.38);
+}
+body.theme-dark {
+  --tree-line: rgba(148, 163, 184, 0.42);
+}
+/* 竖线：每个 .task-children 容器一条，x 由内联 --tl-x 给出（父行手柄中心）。 */
+.task-children {
+  position: relative;
+}
+.task-children::before {
+  content: '';
+  position: absolute;
+  left: var(--tl-x, 27px);
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--tree-line);
+  z-index: 1;
+  pointer-events: none;
+}
+.task-children.no-tree-line::before {
+  content: none;
+}
+/* 横向短线：子任务行内 span.task-stub（left/width 由 task-item.js 内联给出）。 */
+.task-stub {
+  position: absolute;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  background: var(--tree-line);
+  z-index: 1;
+  pointer-events: none;
+}
+/* 层级标签：任务名后小号徽标（显示层级 = 深度 + 1）。 */
+.task-level-tag {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  color: var(--fg-muted);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  user-select: none;
+}
+/* 行内图标加深（只改颜色，不动尺寸/热区）：--fg-muted 在浅/深两主题下都比 --fg-soft 对比更强。 */
+.task-handle {
+  color: var(--fg-muted);
+}
+.task-toggle {
+  color: var(--fg-muted);
+}
+.task-action-btn {
+  color: #475569;
+}
+body.theme-dark .task-action-btn {
+  color: #cbd5e1;
+}
+/* 深色基础色规则特异度高于 styles.css 的 :hover 文字色，补一条保证 hover 仍提亮。 */
+body.theme-dark .task-action-btn:hover {
+  color: var(--fg);
+}

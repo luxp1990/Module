@@ -431,7 +431,15 @@
 
     let html = window.ModuleApp.TaskItem.render(task, level, hasChildren, hasChildren && isExpanded, searchQuery);
     if (hasChildren && isExpanded) {
-      html += `<div class="task-children">${children.map(c => _renderTaskTree(c, level + 1, searchQuery, matchedIds)).join('')}</div>`;
+      // 父子连线竖线 x 与 task-item.js 的 treeLineX 保持一致（父行手柄中心附近）。
+      // 父级 level≥4 时子行缩进已封顶、几何离格，不画竖线（no-tree-line）。
+      const H = window.ModuleApp.TaskItem.helpers;
+      const lineX = H && typeof H.treeLineX === 'function'
+        ? H.treeLineX(level)
+        : (level <= 0 ? 27 : (level >= 4 ? 131 : 27 + 26 * level));
+      const cls = level <= 3 ? 'task-children' : 'task-children no-tree-line';
+      const style = level <= 3 ? ` style="--tl-x:${lineX}px"` : '';
+      html += `<div class="${cls}"${style}>${children.map(c => _renderTaskTree(c, level + 1, searchQuery, matchedIds)).join('')}</div>`;
     }
     return html;
   }
