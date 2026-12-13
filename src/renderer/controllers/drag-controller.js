@@ -91,8 +91,8 @@
             let finalIndent = targetLevel;
             if (offsetX > baseIndentX + 36) {
               finalIndent = targetLevel + 1;
-            } else if (offsetX < baseIndentX - 16 && targetLevel > 0) {
-              const stepsLeft = Math.floor((baseIndentX - offsetX + 16) / 20);
+            } else if (offsetX < baseIndentX - 28 && targetLevel > 0) {
+              const stepsLeft = Math.floor((baseIndentX - offsetX + 28) / 20);
               finalIndent = Math.max(0, targetLevel - Math.max(1, stepsLeft));
             }
             visualClass = 'drag-over-bottom';
@@ -178,6 +178,7 @@
         document.querySelectorAll('.drag-over-top, .drag-over-bottom, .drag-over-child, .drag-over-invalid').forEach(el => {
           el.classList.remove('drag-over-top', 'drag-over-bottom', 'drag-over-child', 'drag-over-invalid');
           el.style.removeProperty('--drag-indent');
+          delete el.dataset.dropHint;
         });
         this._dragData = null;
         this._dragInvalid = false;
@@ -197,9 +198,16 @@
         document.querySelectorAll('.drag-over-top, .drag-over-bottom, .drag-over-child, .drag-over-invalid').forEach(el => {
           el.classList.remove('drag-over-top', 'drag-over-bottom', 'drag-over-child', 'drag-over-invalid');
           el.style.removeProperty('--drag-indent');
+          delete el.dataset.dropHint;
         });
 
         row.classList.add(visualClass);
+        // 与 module-web 对齐：子任务落点显示「将成为子任务」徽标（CSS ::after 读 data-drop-hint）
+        if (visualClass === 'drag-over-child') {
+          row.dataset.dropHint = tr('drag.willBecomeChild', '将成为子任务');
+        } else {
+          delete row.dataset.dropHint;
+        }
         if (indentPx !== null) {
           row.style.setProperty('--drag-indent', indentPx + 'px');
         }
@@ -237,7 +245,10 @@
 
       vc.addEventListener('dragleave', e => {
         const row = e.target.closest('.task-row[draggable="true"]');
-        if (row) row.classList.remove('drag-over-top', 'drag-over-bottom', 'drag-over-child', 'drag-over-invalid');
+        if (row) {
+          row.classList.remove('drag-over-top', 'drag-over-bottom', 'drag-over-child', 'drag-over-invalid');
+          delete row.dataset.dropHint;
+        }
       });
 
       vc.addEventListener('drop', async e => {
@@ -292,7 +303,10 @@
         const { targetId, scopeIds, parentId: newParentId, level: newLevel } = dropInfo;
 
         document.querySelectorAll('.drag-over-top, .drag-over-bottom, .drag-over-child')
-          .forEach(el => el.classList.remove('drag-over-top', 'drag-over-bottom', 'drag-over-child'));
+          .forEach(el => {
+            el.classList.remove('drag-over-top', 'drag-over-bottom', 'drag-over-child');
+            delete el.dataset.dropHint;
+          });
 
         if (targetId === this._dragData.id) { this._dragData = null; return; }
         if (this._dragInvalid) {

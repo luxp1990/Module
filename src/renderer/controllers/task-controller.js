@@ -439,6 +439,35 @@
           return window.ModuleApp.Toast.show(tr('hierarchy.maxLevelReached', '任务层级不能超过五级'), 'error');
         }
         this.focusQuickCreate({ parentId: taskId });
+      } else if (action === 'promote') {
+        // 提升一级：挂到祖父级下、紧随原父任务之后（拖拽 outdent 的菜单替代路径，与 module-web 一致）
+        if (!task.parentId) return;
+        const parent = state.tasks.find(t => t.id === task.parentId);
+        if (!parent) return;
+        const newParentId = parent.parentId || null;
+        // 桌面拖拽同款守卫：项目作用域下提升到全局顶层会让任务从当前项目消失，拒绝并说明
+        const PS = window.ModuleApp.ProjectScope;
+        if (PS && !PS.staysInProjectScope(state.tasks, state.projectScopeIds || [], newParentId)) {
+          window.ModuleApp.Toast.show(tr('hierarchy.maxLevelReached', '当前项目视图下不能移出该项目（会变成看不到的顶层任务）'), 'warning');
+          return;
+        }
+        const sibs = state.tasks
+          .filter(t => t.parentId === newParentId && t.id !== taskId)
+          .sort((a, b) => (a.order || 0) - (b.order || 0));
+        const pIdx = sibs.findIndex(t => t.id === parent.id);
+        let order;
+        if (pIdx < 0) order = sibs.length ? (sibs[sibs.length - 1].order || 0) + 1 : 0;
+        else if (pIdx >= sibs.length - 1) order = (sibs[pIdx].order || 0) + 1;
+        else order = ((sibs[pIdx].order || 0) + (sibs[pIdx + 1].order || 0)) / 2;
+        try {
+          await window.api.tasks.reorder([{ id: taskId, parentId: newParentId, order }]);
+          await this._deps.loadTasks();
+          this._deps.render();
+          await this._deps.refreshUndoUI();
+          window.ModuleApp.Toast.show(tr('toast.taskPromoted', '已提升一级'), 'success');
+        } catch (err) {
+          window.ModuleApp.Toast.show(tr('toast.saveFailed', '操作失败: {error}', { error: err.message || err }), 'error');
+        }
       } else if (action === 'complete') {
         const targetIds = state.multiSelect.has(taskId) ? [...state.multiSelect] : [taskId];
         if (targetIds.length > 1) this.handleBatchAction('complete', targetIds);

@@ -48,6 +48,7 @@
       setLabel('[data-action="edit"]', `✎ ${_t('contextMenu.edit', null, '编辑', 'Edit Task')}`);
       setLabel('[data-action="complete"]', `✓ ${_t('contextMenu.complete', null, '完成', 'Mark Complete')}`);
       setLabel('[data-action="addChild"]', `＋ ${_t('contextMenu.addSubtask', null, '添加子任务', 'Add Subtask')}`);
+      setLabel('[data-action="promote"]', `⬆ ${_t('contextMenu.promote', null, '提升一级', 'Promote One Level')}`);
       setLabel('[data-action="aiBreakdown"]', `✨ ${_t('contextMenu.aiBreakdown', null, 'AI 拆解子任务', 'AI Break Down')}`);
       setLabel('[data-action="delete"]', `🗑 ${_t('contextMenu.delete', null, '删除', 'Delete Task')}`);
 
@@ -159,7 +160,12 @@
 
       this._state.patch({ contextMenu: { taskId, x, y } }, 'CONTEXT_MENU_OPEN');
 
-
+      // 提升一级：顶层任务无父级可提升，隐藏该项（与 module-web 一致）
+      const promoteItem = this._menuEl.querySelector('[data-action="promote"]');
+      if (promoteItem) {
+        const t = (this._state.state.tasks || []).find(t => t.id === taskId);
+        promoteItem.style.display = (t && t.parentId) ? '' : 'none';
+      }
 
       this._menuEl.hidden = false;
 
