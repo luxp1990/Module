@@ -123,7 +123,7 @@
         const safePriority = t.priority ? escapeHtml(String(t.priority)) : '';
         const safeStatus = t.status ? escapeHtml(String(t.status)) : '';
         const priorityBadge = t.priority
-          ? `<span class="task-priority-badge ${safePriority}">🔴 ${escapeHtml(String(pLabels[t.priority] || t.priority))}</span>`
+          ? `<span class="task-priority-badge ${safePriority}">${window.ModuleApp.Constants.PRIORITY_EMOJIS[t.priority] || '🔴'} ${escapeHtml(String(pLabels[t.priority] || t.priority))}</span>`
           : '';
         const statusBadge = t.status
           ? `<span class="task-status-badge ${safeStatus}">${escapeHtml(String(sLabels[t.status] || t.status))}</span>`
