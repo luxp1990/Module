@@ -72,6 +72,33 @@
     return result;
   }
 
+  // ===== 层级几何（与 app-ui-style.css 的 .task-row.level-N 缩进保持同步） =====
+  // padding-left: L0=14, 每级 +26, L4 起封顶 118（level 类名同样封顶 4）。
+  function rowPaddingLeft(level) {
+    if (level <= 0) return 14;
+    if (level >= 4) return 118;
+    return 14 + 26 * level;
+  }
+
+  // 父子连线竖线 x：落在父行拖拽手柄中心附近（手柄自 padding-left 起约 13px）。
+  function treeLineX(parentLevel) {
+    return rowPaddingLeft(parentLevel) + 13;
+  }
+
+  // 显示层级 = 深度 + 1（根任务显示「一级」）；英文用 L<n>。
+  function levelLabelText(level, isEn) {
+    const n = level + 1;
+    if (isEn) return 'L' + n;
+    const digits = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+    let s;
+    if (n < 10) s = digits[n];
+    else if (n === 10) s = '十';
+    else if (n < 20) s = '十' + digits[n - 10];
+    else if (n === 20) s = '二十';
+    else s = String(n);
+    return s + '级';
+  }
+
   // ===== 任务行渲染 =====
   function renderRow(task, level, hasChildren, isExpanded, searchQuery) {
     const I18n = window.ModuleApp?.I18n;
@@ -122,13 +149,22 @@
       ? '<button class="task-action-btn task-action-ai" data-ai-breakdown="' + task.id + '" data-action="ai-breakdown" title="' + aiBreakdownTitle + '">✨</button>'
       : '';
 
+    const levelTag = '<span class="task-level-tag">' + levelLabelText(level, isEn) + '</span>';
+    // 子任务行左侧横向短线：从父级竖线（treeLineX(level-1)）连到本行手柄前。
+    // 仅 level 1..4：level≥5 时缩进已封顶（118px），竖线会落进内容区，故不画连线（标签照常显示）。
+    const stub = level > 0 && level <= 4
+      ? '<span class="task-stub" aria-hidden="true" style="left:' + treeLineX(level - 1) + 'px;width:' + (rowPaddingLeft(level) + 6 - treeLineX(level - 1)) + 'px"></span>'
+      : '';
+
     return '<div class="task-row level-' + Math.min(level, 4) + ' ' + overdueClass + '"' +
       ' data-id="' + task.id + '" data-level="' + level + '" draggable="true"' +
       ' oncontextmenu="event.preventDefault();window.ModuleApp.ContextMenu&&window.ModuleApp.ContextMenu.show(\'' + task.id + '\',event.clientX,event.clientY)">' +
+      stub +
       '<span class="task-handle" title="' + (I18n?.t('hierarchy.dragHint') || '拖动调整顺序') + '">⋮⋮</span>' +
       toggle +
       '<div class="task-content">' +
         '<span class="task-content-text">' + highlightMatch(task.content, searchQuery) + '</span>' +
+        levelTag +
       '</div>' +
       '<div class="task-meta">' +
         pBadge + sBadge + dBadge + notesIcon +
@@ -152,6 +188,9 @@
       deadlineLabel,
       daysFromNow,
       fmtDateShort,
+      rowPaddingLeft,
+      treeLineX,
+      levelLabelText,
     }
   };
 
