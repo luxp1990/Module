@@ -423,26 +423,28 @@ class DataStore {
     this._assertReadable();
     const task = this.data.tasks.find(t => t.id === id);
     if (!task) throw new Error('任务不存在');
+    const patch = {};
     const allowed = ['content', 'deadline', 'startDate', 'notes', 'order', 'priority', 'status'];
     for (const k of allowed) {
       if (k in updates) {
         if (k === 'content') {
           const c = (updates.content || '').trim();
           if (!c) throw new Error('任务内容不能为空');
-          task.content = c;
+          patch.content = c;
         } else if (k === 'order') {
           const o = updates.order;
           if (typeof o !== 'number' || !Number.isFinite(o)) throw new Error('order 必须是有限数值');
-          task.order = o;
+          patch.order = o;
         } else if (k === 'notes') {
-          task.notes = (updates.notes || '').trim();
+          patch.notes = (updates.notes || '').trim();
         } else if (k === 'deadline' || k === 'startDate') {
-          task[k] = normalizeDate(updates[k]);
+          patch[k] = normalizeDate(updates[k]);
         } else {
-          task[k] = updates[k];
+          patch[k] = updates[k];
         }
       }
     }
+    Object.assign(task, patch);
     if ('deadline' in updates || 'startDate' in updates) {
       // Bug-假保存修复:用户显式修改了任务的时间,这是"权威输入",
       // 自动规划算法不能反向覆盖。传入 true 让 _propagateDatesToAncestors
@@ -623,55 +625,65 @@ class DataStore {
 
   reorderTasks(items) {
     this._assertReadable();
-    // Bug-自动规划结构性失明修复:先收集所有受影响的父节点(原 parentId + 新 parentId)
-    // 拖拽完成后统一 propagate,确保旧父和新父的日期都重算
+    const staged = new Map();
+    const tasksById = new Map(this.data.tasks.map(task => [task.id, task]));
     const affectedParents = new Set();
+    const parentsToNormalize = new Set();
+    if (!Array.isArray(items)) throw new Error('排序项必须是数组');
     for (const item of items) {
-      const t = this.data.tasks.find(x => x.id === item.id);
-      if (!t) continue;
-      if (t.parentId) affectedParents.add(t.parentId);
-    }
-    for (const item of items) {
-      const task = this.data.tasks.find(t => t.id === item.id);
-      if (!task) continue;
-      if (item.parentId) {
-        if (item.parentId === task.id) throw new Error('不能将任务设为自己子任务');
-        let cursor = item.parentId;
-        const visited = new Set();
-        while (cursor && !visited.has(cursor)) {
-          visited.add(cursor);
-          if (cursor === task.id) throw new Error('不能将任务拖到自己的后代下');
-          const p = this.data.tasks.find(t => t.id === cursor);
-          if (!p) break;
-          cursor = p.parentId;
+      const task = item && tasksById.get(item.id);
+      if (!task) throw new Error('任务不存在');
+      const patch = staged.get(task.id) || {};
+      if (Object.hasOwn(item, 'parentId')) {
+        if (item.parentId != null && typeof item.parentId !== 'string') {
+          throw new Error('父任务 ID 无效');
         }
+        patch.parentId = item.parentId || null;
       }
-      if (item.parentId !== task.parentId) {
-        const newParent = item.parentId ? this.data.tasks.find(t => t.id === item.parentId) : null;
-        if (newParent) {
-          const newParentLevel = this._computeLevel(newParent);
-          const subtreeMaxDepth = this._getSubtreeMaxDepth(task.id);
-          if (newParentLevel + subtreeMaxDepth > MAX_TASK_LEVEL) {
-            throw new Error('不能将任务拖入会导致层级超过五级');
-          }
-        }
+      if (Object.hasOwn(item, 'order')) {
+        if (!Number.isFinite(item.order)) throw new Error('order 必须是有限数值');
+        patch.order = item.order;
       }
-      if (item.parentId) affectedParents.add(item.parentId);
-      task.parentId = item.parentId;
-      task.order = item.order;
+      staged.set(task.id, patch);
     }
-    // Bug-111 浮点数精度崩塌修复:每次拖拽用 (A+B)/2 插入,来回拖拽超过 53 次后步长击穿
-    // Number.EPSILON,导致 (A+B)/2 === A,两个 order 完全相同,.sort() 不稳定性导致随机乱跳。
-    // 修复:在所有移动完成后,对受影响父级的子节点做"整数化拉伸",步长 1000。
-    const parentIdsToNormalize = new Set(items.map(item => item.parentId));
-    for (const pid of parentIdsToNormalize) {
+
+    // Validate the final graph before touching live tasks. Sequentially applying
+    // a batch can mutate its prefix on rejection or reject a valid root/child swap.
+    const prospectiveParent = task => {
+      const patch = staged.get(task.id);
+      return patch && Object.hasOwn(patch, 'parentId') ? patch.parentId : task.parentId;
+    };
+    for (const task of tasksById.values()) {
+      const visited = new Set([task.id]);
+      let parentId = prospectiveParent(task);
+      let level = 0;
+      while (parentId) {
+        if (visited.has(parentId)) throw new Error('任务层级存在循环引用');
+        visited.add(parentId);
+        const parent = tasksById.get(parentId);
+        if (!parent) throw new Error('父任务不存在');
+        if (!task.completed && parent.completed) throw new Error('请先恢复已完成的父任务');
+        if (++level > MAX_TASK_LEVEL && !task.completed) throw new Error('任务层级不能超过五级');
+        parentId = prospectiveParent(parent);
+      }
+    }
+
+    for (const [id, patch] of staged) {
+      const task = tasksById.get(id);
+      if (task.parentId) affectedParents.add(task.parentId);
+      Object.assign(task, patch);
+      if (task.parentId) affectedParents.add(task.parentId);
+      parentsToNormalize.add(task.parentId);
+    }
+    // Avoid adjacent order values collapsing after repeated midpoint insertions.
+    for (const pid of parentsToNormalize) {
       const siblings = this.data.tasks.filter(t => t.parentId === pid);
       siblings.sort((a, b) => (a.order || 0) - (b.order || 0));
-      siblings.forEach((s, idx) => { s.order = idx * 1000; });
+      siblings.forEach((task, idx) => { task.order = idx * 1000; });
     }
-    this.save();
-    // 拖拽后让所有受影响的父节点重新计算日期(新父拿到任务要延长、旧父失去任务可能缩短或清空)
+    this._buildChildrenMap();
     for (const pid of affectedParents) this._propagateDatesToAncestors(pid);
+    this.save();
     return true;
   }
 
