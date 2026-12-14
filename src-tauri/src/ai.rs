@@ -619,9 +619,11 @@ pub fn load_ai_config(path: &Path) -> Result<AiConfig, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AiConfig::default()),
         Err(e) => return Err(format!("Failed to read AI config ({}): {e}", path.display())),
     };
-    let mut disk: AiSecretsDisk = serde_json::from_slice(&bytes)
+    let disk: AiSecretsDisk = serde_json::from_slice(&bytes)
         .map_err(|e| format!("Invalid AI config JSON ({}): {e}", path.display()))?;
 
+    #[cfg(not(windows))]
+    let mut disk = disk;
     let enc_trimmed = disk.api_key_enc.trim();
     let legacy_trimmed = disk.api_key.trim();
     let api_key = if !enc_trimmed.is_empty() {
