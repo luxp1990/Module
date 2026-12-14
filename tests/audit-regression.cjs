@@ -326,3 +326,30 @@ test('deadline sort breaks equal undated deadlines by hierarchy order', () => {
   assert.deepEqual(tasks.map(t => t.id), ['dated', 'early', 'late']);
   assert.equal(sort({ id: 'unknown-1' }, { id: 'unknown-2' }, hierarchy), 0);
 });
+
+test('note creation ignores repeated submits in flight and preserves the next draft', async () => {
+  const writes = [];
+  let finish;
+  const gate = new Promise(resolve => { finish = resolve; });
+  const window = {
+    api: { notes: {
+      async create({ content }) { writes.push(content); await gate; },
+      async list() { return []; }
+    } },
+    ModuleApp: { State: { patch() {} } }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'src/renderer/views/notes.js'), 'utf8'), { window });
+  const view = window.ModuleApp.NotesView;
+  const input = { value: 'one' };
+  view._container = { querySelector: () => input };
+  view.render = () => {};
+  const first = view._submitNew();
+  const second = view._submitNew();
+  input.value = 'two';
+  finish();
+  await Promise.all([first, second]);
+  assert.deepEqual(writes, ['one']);
+  assert.equal(input.value, 'two');
+  await view._submitNew();
+  assert.deepEqual(writes, ['one', 'two']);
+});

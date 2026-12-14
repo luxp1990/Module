@@ -177,7 +177,8 @@ pub struct UndoEntry {
 pub enum UndoSnapshot {
     Tasks(Vec<Task>),
     Notes(Vec<Note>),
-    Reports(Vec<WeeklyReport>, Vec<String>),
+    ReportNotes(String, Option<String>),
+    ReportDeletion(String, Option<WeeklyReport>, bool),
     Import(AppData),
 }
 

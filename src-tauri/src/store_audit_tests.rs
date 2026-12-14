@@ -797,3 +797,39 @@ fn auto_plan_batch_and_wide_tree_preserve_existing_date_semantics() {
     assert_eq!(s2.get_task("p").unwrap().start_date.as_deref(), Some("2026-11-10"));
     assert_eq!(s2.get_task("p").unwrap().deadline.as_deref(), Some("2026-11-20"));
 }
+
+#[test]
+fn report_undo_preserves_generated_weeks_and_refreshed_entries() {
+    let mut fixture = TestStore::new();
+    let s = &mut fixture.0;
+    s.generate_report("2026-W46").unwrap();
+    s.update_report("2026-W46", json!({"notes": "draft"})).unwrap();
+    s.delete_report("2026-W46").unwrap();
+    s.generate_report("2026-W47").unwrap();
+    s.undo().unwrap();
+    assert!(s.get_report("2026-W47").is_some());
+    assert_eq!(s.get_report("2026-W46").unwrap().notes.as_deref(), Some("draft"));
+    s.data.weekly_reports.iter_mut().find(|r| r.week_id == "2026-W46").unwrap().generated_at = "refreshed".into();
+    s.undo().unwrap();
+    let refreshed = s.get_report("2026-W46").unwrap();
+    assert_eq!(refreshed.generated_at, "refreshed");
+    assert!(refreshed.notes.is_none());
+    assert!(s.get_report("2026-W47").is_some());
+}
+
+#[test]
+fn batch_completion_and_restore_each_add_one_snapshot() {
+    let mut fixture = TestStore::new();
+    let s = &mut fixture.0;
+    s.batch_create_tasks(vec![task("a", None), task("b", Some("a")), task("c", None)]).unwrap();
+    s.clear_undo();
+    let ids = s.batch_complete_tasks(vec!["a".into(), "c".into(), "a".into()]).unwrap();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(s.undo_stack.len(), 1);
+    s.batch_uncomplete_tasks(ids).unwrap();
+    assert_eq!(s.undo_stack.len(), 2);
+    s.undo().unwrap();
+    assert!(s.data.tasks.iter().all(|t| t.completed));
+    s.undo().unwrap();
+    assert!(s.data.tasks.iter().all(|t| !t.completed));
+}
