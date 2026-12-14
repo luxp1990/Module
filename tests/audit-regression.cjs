@@ -301,3 +301,28 @@ test('configuration reload aligns imported auto-plan, scope and theme with backe
   assert(toggles.some(([name,on])=>name==='theme-dark' && on));
   assert.equal(themeButton.textContent,'☀️ 浅色');
 });
+
+test('near deadline reminder reports an empty state independently of capped overdue rows', () => {
+  for (const name of ['shared', 'renderer/shared']) {
+    const { buildPayload } = require(path.join(ROOT, 'src', name, 'deadline-buckets.js'));
+    const tasks = [{ id: 'old', deadline: '2000-01-01', completed: false }];
+    const near = buildPayload(tasks, { mode: 'near', overdueCap: 0 });
+    assert.equal(near.counts.all, 0);
+    assert.match(near.emptyMessage, /近两日没有到期任务/);
+    const overdue = buildPayload(tasks, { mode: 'overdue', overdueCap: 0 });
+    assert.equal(overdue.counts.all, 1);
+    assert.equal(overdue.sections[0].more, 1);
+    assert.equal(overdue.emptyMessage, null);
+  }
+});
+
+test('deadline sort breaks equal undated deadlines by hierarchy order', () => {
+  const sandbox = { window: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'src/renderer/shared/task-sort.js'), 'utf8'), sandbox);
+  const sort = sandbox.window.ModuleApp.TaskSort.unifiedDeadlineSort;
+  const hierarchy = new Map([['early', 0], ['late', 1]]);
+  const tasks = [{ id: 'late' }, { id: 'early' }, { id: 'dated', deadline: '2026-12-14' }];
+  tasks.sort((a, b) => sort(a, b, hierarchy));
+  assert.deepEqual(tasks.map(t => t.id), ['dated', 'early', 'late']);
+  assert.equal(sort({ id: 'unknown-1' }, { id: 'unknown-2' }, hierarchy), 0);
+});

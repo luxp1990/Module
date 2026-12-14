@@ -1039,7 +1039,7 @@ pub fn reminder_get_payload(state: State<AppState>, opts: Value) -> Value {
     };
 
     let is_en = cfg.language == "en-US";
-    let empty_message: Option<&str> = if total_visible == 0 && overdue_more == 0 {
+    let empty_message: Option<&str> = if total_visible == 0 && (mode == "near" || overdue_more == 0) {
         if mode == "full" && empty_cheer {
             Some(if is_en { "All tasks are completed, time to wrap up!" } else { "所有任务都已完成，快下班吧！" })
         } else if mode == "near" {

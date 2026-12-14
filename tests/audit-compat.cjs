@@ -164,3 +164,50 @@ test('compat creation rejects missing or completed parents before adding invisib
   assert.throws(()=>store.batchCreateTasks([{content:'valid root'},{content:'invalid child',parentId:'missing'}]));
   assert.equal(JSON.stringify(store.data.tasks),before);
 });
+
+test('compat rejected multi-field updates leave the task unchanged', t => {
+  const store = fixture(t);
+  const task = store.createTask({content:'original', deadline:'2026-11-10'});
+  const before = JSON.stringify(store.getAll());
+  assert.throws(() => store.updateTask(task.id, {
+    content:'rejected title', deadline:'2026-11-12', order:'not a number',
+  }), /order/);
+  assert.equal(JSON.stringify(store.getAll()), before);
+});
+
+test('compat rejected batch reorder leaves every earlier move unchanged', t => {
+  const store = fixture(t);
+  const first = store.createTask({content:'first'});
+  const second = store.createTask({content:'second'});
+  const before = JSON.stringify(store.getAll());
+  assert.throws(() => store.reorderTasks([
+    {id:first.id, parentId:second.id, order:0},
+    {id:second.id, parentId:first.id, order:0},
+  ]));
+  assert.equal(JSON.stringify(store.getAll()), before);
+});
+
+test('compat reorder rejects moves to missing or completed parents and preserves the root', t => {
+  const store = fixture(t);
+  const task = store.createTask({content:'root'});
+  const done = store.createTask({content:'done'});
+  store.completeTask(done.id);
+  for (const parentId of ['missing-task', done.id]) {
+    const before = JSON.stringify(store.getAll());
+    assert.throws(() => store.reorderTasks([{id:task.id, parentId, order:0}]));
+    assert.equal(JSON.stringify(store.getAll()), before);
+  }
+});
+
+test('compat reorder validates the final arrangement and permits partial sort items', t => {
+  const store = fixture(t);
+  const first = store.createTask({content:'first'});
+  const second = store.createTask({content:'second', parentId:first.id});
+  // Temporarily looks like a cycle, but the completed batch swaps root and child.
+  assert.equal(store.reorderTasks([
+    {id:first.id, parentId:second.id, order:0},
+    {id:second.id, parentId:null, order:0},
+  ]), true);
+  assert.equal(store.reorderTasks([{id:first.id, order:321}]), true);
+  assert.equal(store.getAll().find(task => task.id === first.id).parentId, second.id);
+});
