@@ -322,6 +322,7 @@
     },
 
     async _submitNew() {
+      if (this._creatingNote) return;
       const input = this._container?.querySelector('#noteNewInput');
       if (!input) return;
       const content = (input.value || '').trim();
@@ -330,6 +331,7 @@
         input.focus();
         return;
       }
+      this._creatingNote = true;
       try {
         await window.api.notes.create({ content, color: this._newColor });
         // Do not erase additional text typed while the create request was pending.
@@ -343,6 +345,8 @@
       } catch (err) {
         console.error('[NotesView] create error:', err);
         window.ModuleApp.Toast.show(_t('toast.saveFailed', { error: err.message || err }, '创建失败: ' + (err.message || err), 'Failed to create: ' + (err.message || err)), 'error');
+      } finally {
+        this._creatingNote = false;
       }
     },
 

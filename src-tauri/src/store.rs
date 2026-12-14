@@ -401,9 +401,23 @@ impl DataStore {
         match entry.snapshot {
             UndoSnapshot::Tasks(tasks) => self.data.tasks = tasks,
             UndoSnapshot::Notes(notes) => self.data.notes = notes,
-            UndoSnapshot::Reports(reports, deleted) => {
-                self.data.weekly_reports = reports;
-                self.data.deleted_weekly_reports = deleted;
+            UndoSnapshot::ReportNotes(week_id, notes) => {
+                if let Some(report) = self.data.weekly_reports.iter_mut().find(|r| r.week_id == week_id) {
+                    report.notes = notes;
+                }
+            }
+            UndoSnapshot::ReportDeletion(week_id, previous, was_deleted) => {
+                // Generation runs independently of undo, including in the background.
+                if let Some(report) = previous {
+                    if let Some(current) = self.data.weekly_reports.iter_mut().find(|r| r.week_id == week_id) {
+                        current.notes = report.notes;
+                    } else {
+                        self.data.weekly_reports.push(report);
+                    }
+                }
+                if !was_deleted {
+                    self.data.deleted_weekly_reports.retain(|id| id != &week_id);
+                }
             }
             UndoSnapshot::Import(mut data) => {
                 data.config = self.data.config.clone();
@@ -457,11 +471,17 @@ impl DataStore {
     }
 
     pub fn complete_task(&mut self, id: &str) -> Result<(Task, Vec<Task>), String> {
-        self.transaction(|store| store.complete_task_inner(id))
+        self.transaction(|store| {
+            store.push_undo("完成任务");
+            store.complete_task_inner(id)
+        })
     }
 
     pub fn uncomplete_task(&mut self, id: &str) -> Result<Task, String> {
-        self.transaction(|store| store.uncomplete_task_inner(id))
+        self.transaction(|store| {
+            store.push_undo("恢复任务");
+            store.uncomplete_task_inner(id)
+        })
     }
 
     pub fn delete_task(&mut self, id: &str) -> Result<Vec<String>, String> {
@@ -1077,7 +1097,6 @@ impl DataStore {
 
     fn complete_task_inner(&mut self, id: &str) -> Result<(Task, Vec<Task>), String> {
         let task_idx = self.data.tasks.iter().position(|t| t.id == id).ok_or_else(|| "Task not found".to_string())?;
-        self.push_undo("完成任务");
 
         let now = Utc::now().to_rfc3339();
         self.data.tasks[task_idx].completed = true;
@@ -1117,7 +1136,6 @@ impl DataStore {
 
     fn uncomplete_task_inner(&mut self, id: &str) -> Result<Task, String> {
         let task_idx = self.data.tasks.iter().position(|t| t.id == id).ok_or_else(|| "Task not found".to_string())?;
-        self.push_undo("恢复任务");
 
         let old_parent_id = self.data.tasks[task_idx].parent_id.clone();
         let now = Utc::now().to_rfc3339();
@@ -1190,24 +1208,19 @@ impl DataStore {
 
     fn batch_complete_tasks_inner(&mut self, ids: Vec<String>) -> Result<Vec<String>, String> {
         let before = self.data.tasks.clone();
-        let undo_len = self.undo_stack.len();
-        // Discard per-item snapshots; keep exactly one snapshot for the batch.
-        let history = self.undo_stack.clone();
+        let active: HashSet<&str> = before.iter().filter(|t| !t.completed).map(|t| t.id.as_str()).collect();
         for id in &ids {
             if self.get_task(id).is_some_and(|t| !t.completed) {
                 self.complete_task_inner(id)?;
             }
         }
-        self.undo_stack = history;
-        debug_assert_eq!(self.undo_stack.len(), undo_len);
-        let affected = self.data.tasks.iter().filter(|t| t.completed && before.iter().any(|b| b.id == t.id && !b.completed)).map(|t| t.id.clone()).collect();
+        let affected = self.data.tasks.iter().filter(|t| t.completed && active.contains(t.id.as_str())).map(|t| t.id.clone()).collect();
         self.push_snapshot("批量完成任务", UndoSnapshot::Tasks(before));
         Ok(affected)
     }
 
     fn batch_uncomplete_tasks_inner(&mut self, ids: Vec<String>) -> Result<Vec<String>, String> {
         let before = self.data.tasks.clone();
-        let history = self.undo_stack.clone();
         let selected: HashSet<&str> = ids.iter().map(String::as_str).collect();
         // Parent-first order prevents a selected child from being detached from a selected parent.
         let mut ordered: Vec<Task> = self.data.tasks.iter().filter(|t| selected.contains(t.id.as_str())).cloned().collect();
@@ -1217,7 +1230,6 @@ impl DataStore {
             self.uncomplete_task_inner(&task.id)?;
             affected.push(task.id);
         }
-        self.undo_stack = history;
         self.push_snapshot("批量恢复任务", UndoSnapshot::Tasks(before));
         Ok(affected)
     }
@@ -1575,7 +1587,7 @@ impl DataStore {
     }
 
     fn update_report_inner(&mut self, week_id: &str, updates: Value) -> Result<WeeklyReport, String> {
-        self.push_snapshot("更新周报备注", UndoSnapshot::Reports(self.data.weekly_reports.clone(), self.data.deleted_weekly_reports.clone()));
+        self.push_snapshot("更新周报备注", UndoSnapshot::ReportNotes(week_id.to_string(), self.get_report(week_id).and_then(|r| r.notes)));
         let report = self.data.weekly_reports.iter_mut().find(|r| r.week_id == week_id).ok_or("Report not found")?;
         if let Some(notes) = updates.get("notes").and_then(|v| v.as_str()) {
             report.notes = Some(notes.to_string());
@@ -1585,7 +1597,9 @@ impl DataStore {
     }
 
     fn delete_report_inner(&mut self, week_id: &str) -> Result<bool, String> {
-        self.push_snapshot("删除周报", UndoSnapshot::Reports(self.data.weekly_reports.clone(), self.data.deleted_weekly_reports.clone()));
+        self.push_snapshot("删除周报", UndoSnapshot::ReportDeletion(
+            week_id.to_string(), self.get_report(week_id), self.data.deleted_weekly_reports.iter().any(|id| id == week_id),
+        ));
         self.data.weekly_reports.retain(|r| r.week_id != week_id);
         if !self.data.deleted_weekly_reports.contains(&week_id.to_string()) {
             self.data.deleted_weekly_reports.push(week_id.to_string());
