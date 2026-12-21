@@ -296,10 +296,24 @@ pub fn run() {
                     // Prevent destroying windows; hide asynchronously to prevent tao event loop deadlocks
                     api.prevent_close();
                     crate::commands::flush_widget_bounds_for_window(window);
+                    if window.label() == "settings" {
+                        let app_h = window.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            crate::commands::resume_hotkey_if_paused(&app_h);
+                        });
+                    }
                     let window = window.clone();
                     tauri::async_runtime::spawn(async move {
                         let _ = window.hide();
                     });
+                }
+                tauri::WindowEvent::Focused(false) => {
+                    if window.label() == "settings" {
+                        let app_h = window.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            crate::commands::resume_hotkey_if_paused(&app_h);
+                        });
+                    }
                 }
                 tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
                     handle_widget_bounds_changed(window);
@@ -361,6 +375,8 @@ pub fn run() {
             widget_get_pinned,
             hotkey_set,
             hotkey_get,
+            hotkey_pause,
+            hotkey_resume,
             reminder_get_payload,
             reminder_open_panel,
             reminder_focus_task,

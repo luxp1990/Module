@@ -401,6 +401,7 @@
 <div class="toast" id="toast"></div>
 
 <script src="api-bridge.js"></script>
+<script src="hotkey-utils.js"></script>
 <script src="i18n.js"></script>
 <script src="page-theme.js"></script>
 <script>
@@ -427,8 +428,12 @@
     notesToTasks: 'You are an expert productivity assistant. Extract actionable tasks, priorities, and any implied dates from the provided note content. Respond in the requested language (Chinese if "zh"/Chinese, otherwise English).'
   };
 
-  let currentKey = '';
+  let savedKey = '';
+  let pendingKey = null;
   let recording = false;
+  let recordingBusy = false;
+  let saving = false;
+  let forbiddenResetTimer = null;
   let toastTimer = null; // Bug-修复 4:Toast 连点竞态——统一句柄,新 Toast 触发时清理旧的
   let savedLanguageSetting = 'auto';
   let aiHasApiKey = false;
@@ -518,15 +523,7 @@
   const inputPromptBreakdown = document.getElementById('promptTaskBreakdown');
   const inputPromptNotes = document.getElementById('promptNotesToTasks');
 
-  // Bug-黑名单:禁止 Ctrl+单字母 防止劫持系统快捷键
-  const HOTKEY_BLACKLIST = {
-    'C': true, 'V': true, 'X': true, 'A': true, 'Z': true,
-    'S': true, 'P': true, 'F': true, 'D': true, 'W': true,
-    'N': true, 'B': true, 'G': true, 'H': true, 'R': true,
-    'Q': true, 'U': true, 'E': true, 'O': true, 'Y': true,
-    'L': true, 'K': true, 'J': true, 'I': true, 'M': true,
-    'T': true, 'COMMANDORCONTROL': true
-  };
+  const _hotkeyUtils = window.HotkeyUtils;
 
   function populateModelSuggestions(models) {
     datalistAiModels.innerHTML = '';
@@ -824,8 +821,10 @@
   async function loadCurrent() {
     try {
       const hkResult = await _api.hotkey.get();
-      currentKey = hkResult.hotkey || 'CommandOrControl+Shift+M';
-      keyText.textContent = formatKey(currentKey);
+      savedKey = (hkResult && hkResult.hotkey) || 'CommandOrControl+Shift+M';
+      if (!recording) {
+        keyText.textContent = formatKey(pendingKey || savedKey);
+      }
 
       const cfgResult = await _api.config.get();
       if (window.applyPageTheme) window.applyPageTheme(cfgResult && cfgResult.theme);
@@ -841,7 +840,10 @@
   }
 
   function formatKey(raw) {
-    return raw.replace('CommandOrControl', 'Ctrl').split('+').filter(Boolean).join(' + ');
+    if (_hotkeyUtils && typeof _hotkeyUtils.formatHotkeyDisplay === 'function') {
+      return _hotkeyUtils.formatHotkeyDisplay(raw);
+    }
+    return String(raw || '').replace('CommandOrControl', 'Ctrl').split('+').filter(Boolean).join(' + ');
   }
 
   // Bug-修复 4:Toast 连点竞态。每次触发先 clear 旧定时器再赋新的,
@@ -876,13 +878,53 @@
     });
   }
 
-  // 快捷键录制
-  keyDisplay.addEventListener('click', () => {
-    if (recording) return;
+  // 快捷键录制（录入期暂停旧全局热键，取消/失焦/关闭/录入完成自动恢复）
+  async function startRecording() {
+    if (recording || recordingBusy || saving) return;
+    recordingBusy = true;
     recording = true;
     keyDisplay.classList.add('recording');
     keyText.textContent = '...';
     updateDynamicTexts();
+    try {
+      if (_api && _api.hotkey && typeof _api.hotkey.pause === 'function') {
+        await _api.hotkey.pause();
+      }
+      // 如果在等待 pause 返回期间已取消录制，立即补一次 resume 避免停留在无热键状态
+      if (!recording && _api && _api.hotkey && typeof _api.hotkey.resume === 'function') {
+        await _api.hotkey.resume();
+      }
+    } catch (e) {
+      console.warn('Failed to pause hotkey for recording:', e);
+    } finally {
+      recordingBusy = false;
+    }
+  }
+
+  async function stopRecording(options) {
+    const opts = Object.assign({ resume: true, restoreDisplay: true }, options || {});
+    if (forbiddenResetTimer) {
+      clearTimeout(forbiddenResetTimer);
+      forbiddenResetTimer = null;
+    }
+    const wasRecording = recording;
+    recording = false;
+    keyDisplay.classList.remove('recording');
+    if (opts.restoreDisplay) {
+      keyText.textContent = formatKey(pendingKey || savedKey);
+    }
+    updateDynamicTexts();
+    if (wasRecording && opts.resume && _api && _api.hotkey && typeof _api.hotkey.resume === 'function') {
+      try {
+        await _api.hotkey.resume();
+      } catch (e) {
+        console.warn('Failed to resume hotkey after recording:', e);
+      }
+    }
+  }
+
+  keyDisplay.addEventListener('click', () => {
+    startRecording();
   });
 
   document.addEventListener('keydown', (e) => {
@@ -890,68 +932,61 @@
     e.preventDefault();
     e.stopPropagation();
 
-    // Bug-修复 3:Esc 直接退出录制,恢复原快捷键显示,避免"绑架式交互"
-    if (e.key === 'Escape') {
-      keyText.textContent = formatKey(currentKey);
-      stopRecording();
+    const result = _hotkeyUtils && typeof _hotkeyUtils.eventToCanonicalKey === 'function'
+      ? _hotkeyUtils.eventToCanonicalKey(e)
+      : { action: e.key === 'Escape' ? 'cancel' : 'invalid' };
+
+    if (result.action === 'ignore') return;
+
+    // Bug-修复 3:Esc 直接退出录制,恢复原快捷键显示与热键注册,避免"绑架式交互"
+    if (result.action === 'cancel') {
+      stopRecording({ resume: true, restoreDisplay: true });
       return;
     }
 
-    const parts = [];
-    if (e.ctrlKey || e.metaKey) parts.push('CommandOrControl');
-    if (e.shiftKey) parts.push('Shift');
-    if (e.altKey) parts.push('Alt');
-
-    let mainKey = '';
-    // Bug-修复 2:扩大正则,支持标点/方括号/反斜杠/分号/逗号/点/斜杠等常用符号
-    if (/^[a-zA-Z0-9`\-=\[\]\\;',./]$/.test(e.key)) {
-      mainKey = e.key.toUpperCase();
-    } else {
-      const specialMap = {
-        'F1':'F1','F2':'F2','F3':'F3','F4':'F4','F5':'F5','F6':'F6',
-        'F7':'F7','F8':'F8','F9':'F9','F10':'F10','F11':'F11','F12':'F12',
-        ' ' :'Space', 'Enter':'Enter', 'Tab':'Tab'
-      };
-      if (specialMap[e.key]) mainKey = specialMap[e.key];
-    }
-
-    // Bug-修复 1:必须同时满足"有修饰键" AND "有主键"才算合法。
-    // 旧逻辑只判 parts.length >= 2,会让 Ctrl+Shift(纯修饰键)误判为合法,
-    // globalShortcut 不接受无主键组合,后端注册直接失败。
-    if (parts.length > 0 && mainKey) {
-      parts.push(mainKey);
-
-      const hasCtrlOnly = parts.includes('CommandOrControl') && parts.length === 2;
-      if (hasCtrlOnly && HOTKEY_BLACKLIST[mainKey]) {
-        keyText.textContent = tr(
-          'settings.hotkeyForbidden',
-          { key: mainKey },
-          `⚠️ 禁止使用 Ctrl+${mainKey}`,
-          `⚠️ Ctrl+${mainKey} is reserved`
-        );
-        // Bug-细节:守卫 recording,避免取消录制后这条 setTimeout 还在覆盖原显示
-        setTimeout(() => { if (recording) keyText.textContent = '...'; }, 1500);
-        return;
-      }
-
-      currentKey = parts.join('+');
-      keyText.textContent = formatKey(currentKey);
-      stopRecording();
-    } else {
+    if (result.action === 'forbidden') {
       keyText.textContent = tr(
-        'settings.hotkeyNeedModifier',
-        null,
-        '需要修饰键 + 字母/数字/符号',
-        'Need modifier + letter/digit/symbol'
+        'settings.hotkeyForbidden',
+        { key: result.key },
+        `⚠️ 禁止使用 Ctrl+${result.key}`,
+        `⚠️ Ctrl+${result.key} is reserved`
       );
+      if (forbiddenResetTimer) clearTimeout(forbiddenResetTimer);
+      forbiddenResetTimer = setTimeout(() => {
+        forbiddenResetTimer = null;
+        if (recording) keyText.textContent = '...';
+      }, 1500);
+      return;
     }
+
+    if (result.action === 'capture') {
+      pendingKey = result.canonical;
+      keyText.textContent = result.display || formatKey(pendingKey);
+      stopRecording({ resume: true, restoreDisplay: false });
+      return;
+    }
+
+    keyText.textContent = tr(
+      'settings.hotkeyNeedModifier',
+      null,
+      '需要修饰键 + 字母/数字/符号',
+      'Need modifier + letter/digit/symbol'
+    );
   });
 
-  function stopRecording() {
-    recording = false;
-    keyDisplay.classList.remove('recording');
-    updateDynamicTexts();
-  }
+  // 失焦/隐藏/卸载时兜底退出录制并恢复旧热键，避免出现录入结束但无热键窗口
+  window.addEventListener('blur', () => {
+    if (recording) stopRecording({ resume: true, restoreDisplay: true });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && recording) stopRecording({ resume: true, restoreDisplay: true });
+  });
+  window.addEventListener('pagehide', () => {
+    if (recording) stopRecording({ resume: true, restoreDisplay: true });
+  });
+  window.addEventListener('beforeunload', () => {
+    if (recording) stopRecording({ resume: true, restoreDisplay: true });
+  });
 
   // AI 服务商切换联动默认值与推荐模型
   selectAiProvider.addEventListener('change', () => {
@@ -1020,7 +1055,10 @@
   });
 
   // 保存与取消
-  document.getElementById('saveBtn').addEventListener('click', async () => {
+  const saveBtn = document.getElementById('saveBtn');
+  saveBtn.addEventListener('click', async () => {
+    if (saving) return;
+
     const days = parseInt(inputTaskDays.value, 10);
     const weeks = parseInt(inputReportWeeks.value, 10);
 
@@ -1063,13 +1101,32 @@
       if (!ok) return;
     }
 
+    const shouldUpdateHotkey = !!(pendingKey && pendingKey !== savedKey);
+    if (recording) {
+      await stopRecording({ resume: !shouldUpdateHotkey, restoreDisplay: true });
+    }
+
+    saving = true;
+    saveBtn.disabled = true;
     try {
-      const hkRes = await _api.hotkey.set(currentKey);
-      // Bug-快捷键注册失败静默吞噬修复:后端返回 {ok:false, error} 时不抛异常,必须手动检查
-      if (hkRes && hkRes.ok === false) {
-        const err = hkRes.error || tr('settings.hotkeyInvalid', null, '快捷键无效', 'Invalid hotkey');
-        showToast(tr('settings.hotkeyFailed', { error: err }, `快捷键设置失败：${err}`, `Failed to set hotkey: ${err}`), true);
-        return;
+      if (shouldUpdateHotkey) {
+        const hkRes = await _api.hotkey.set(pendingKey);
+        // Bug-快捷键注册失败静默吞噬修复:后端返回 {ok:false, error} 时不抛异常,必须手动检查
+        if (hkRes && hkRes.ok === false) {
+          const err = hkRes.error || tr('settings.hotkeyInvalid', null, '快捷键无效', 'Invalid hotkey');
+          pendingKey = null;
+          keyText.textContent = formatKey(savedKey);
+          if (_api && _api.hotkey && typeof _api.hotkey.resume === 'function') {
+            await _api.hotkey.resume().catch(console.warn);
+          }
+          showToast(tr('settings.hotkeyFailed', { error: err }, `快捷键设置失败：${err}`, `Failed to set hotkey: ${err}`), true);
+          return;
+        }
+        savedKey = (hkRes && hkRes.hotkey) || pendingKey;
+        pendingKey = null;
+        keyText.textContent = formatKey(savedKey);
+      } else {
+        pendingKey = null;
       }
 
       const nextLanguage = selectLanguage.value || 'auto';
@@ -1095,13 +1152,23 @@
       prevWeeks = weeks;
       setTimeout(() => dismissSettingsWindow(), 800);
     } catch (e) {
+      if (shouldUpdateHotkey && _api && _api.hotkey && typeof _api.hotkey.resume === 'function') {
+        await _api.hotkey.resume().catch(console.warn);
+      }
       const errMsg = e && e.message ? e.message : String(e);
       showToast(tr('settings.saveFailed', { error: errMsg }, `保存设置失败：${errMsg}`, `Failed to save settings: ${errMsg}`), true);
+    } finally {
+      saving = false;
+      saveBtn.disabled = false;
     }
   });
 
   async function dismissSettingsWindow() {
     try {
+      if (recording) {
+        await stopRecording({ resume: true, restoreDisplay: true });
+      }
+      pendingKey = null;
       await loadCurrent();
       aiTestStatus.className = 'ai-test-status';
       aiTestStatus.textContent = '';
@@ -1116,6 +1183,10 @@
   }
 
   document.getElementById('cancelBtn').addEventListener('click', async () => {
+    if (recording) {
+      await stopRecording({ resume: true, restoreDisplay: true });
+    }
+    pendingKey = null;
     await loadCurrent();
     selectLanguage.value = savedLanguageSetting;
     applyLanguageSetting(savedLanguageSetting);
