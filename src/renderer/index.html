@@ -68,7 +68,13 @@
       </div>
       <div class="sidebar-footer">
         <div class="sidebar-version" id="sidebarVersionHint">Module</div>
-        <button class="sidebar-settings-btn" id="sidebarSettingsBtn" title="设置" data-i18n-title="settings.title">⚙️ <span data-i18n="settings.short">设置</span></button>
+        <div class="sidebar-footer-actions">
+          <div class="shortcut-help-wrap" id="shortcutHelpWrap">
+            <button type="button" class="sidebar-shortcut-btn" id="sidebarShortcutBtn" aria-label="层级视图快捷键" aria-describedby="shortcutTooltip" data-i18n-aria="shortcuts.btnTitle">!</button>
+            <div class="shortcut-tooltip" id="shortcutTooltip" role="tooltip" hidden></div>
+          </div>
+          <button class="sidebar-settings-btn" id="sidebarSettingsBtn" title="设置" data-i18n-title="settings.title">⚙️ <span data-i18n="settings.short">设置</span></button>
+        </div>
       </div>
     </aside>
 
@@ -124,6 +130,14 @@
         <button class="btn btn-ghost" data-batch-action="complete">✓ <span data-i18n="batch.complete">完成</span></button>
         <button class="btn btn-ghost danger" data-batch-action="delete">🗑 <span data-i18n="batch.delete">删除</span></button>
         <button class="btn btn-ghost" data-batch-action="clear" data-i18n="batch.cancel">取消选择</button>
+      </div>
+
+      <!-- 前置任务点选提示条(点选模式时显示) -->
+      <div class="pred-pick-bar" id="predPickBar" hidden>
+        <span class="pred-pick-hint" id="predPickHint" data-i18n="modal.predecessorsPickBanner">点选前置任务：单击多选，双击或回车确认，Esc 取消</span>
+        <span class="pred-pick-count" id="predPickCount">已选 0 项</span>
+        <button type="button" class="btn btn-primary btn-sm" id="predPickConfirmBtn" data-i18n="modal.predecessorsPickConfirm">确认</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="predPickCancelBtn" data-i18n="modal.predecessorsPickCancel">取消</button>
       </div>
 
       <!-- 视图容器 -->
@@ -205,6 +219,14 @@
             <button type="button" class="modal-date-btn" id="taskDeadlineBtn" data-target="modalDeadline" title="打开日历">📅</button>
           </div>
         </label>
+        <div class="field pred-field" id="taskPredecessorsField">
+          <label class="field-label" for="taskPredecessors" data-i18n="modal.predecessors">前置任务</label>
+          <div class="field-date-row pred-input-row">
+            <input type="text" id="taskPredecessors" class="modal-date-input" placeholder="输入任务名，空格分隔多个..." data-i18n-placeholder="modal.predecessorsPlaceholder" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="predDropdown" />
+            <button type="button" class="modal-date-btn" id="taskPredecessorsPickBtn" title="在层级视图中点选" data-i18n-title="modal.predecessorsPickBtn">🎯</button>
+          </div>
+          <div class="pred-dropdown" id="predDropdown" role="listbox" hidden></div>
+        </div>
         <div class="field-row">
           <label class="field field-half">
             <span class="field-label" data-i18n="priority.label">优先级</span>
@@ -355,6 +377,7 @@
   <script src="components/context-menu.js"></script>
   <script src="components/date-picker.js"></script>
   <script src="components/batch-bar.js"></script>
+  <script src="components/predecessor-picker.js"></script>
 
   <!-- Phase 3 独立视图引擎 -->
   <script src="views/notes.js"></script>

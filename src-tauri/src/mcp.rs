@@ -321,6 +321,7 @@ fn execute_tool(store: &mut DataStore, name: &str, args: Value) -> Result<Value,
                 completed_at: None,
                 created_at: None,
                 updated_at: None,
+                predecessor_ids: Vec::new(),
                 extra: std::collections::HashMap::new(),
             };
             let created = store.create_task(task)?;
