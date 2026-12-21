@@ -385,6 +385,86 @@ const CoreServices = {
 
 window.ModuleApp.setProjectScope = CoreServices.setProjectScope.bind(CoreServices);
 window.ModuleApp.refreshUndoUI = CoreServices.refreshUndoUI.bind(CoreServices);
+window.ModuleApp.switchView = CoreServices.switchView.bind(CoreServices);
+
+function renderShortcutTooltip() {
+  const tip = document.getElementById('shortcutTooltip');
+  if (!tip) return;
+  const rows = [
+    ['↑ / ↓', tr('shortcuts.move', '移动选中任务')],
+    ['Enter', tr('shortcuts.edit', '编辑选中任务')],
+    ['Space', tr('shortcuts.complete', '完成选中任务')],
+    ['N', tr('shortcuts.quickNew', '快速新建（选中时建子任务）')],
+    ['/', tr('shortcuts.search', '聚焦搜索')],
+    ['Esc', tr('shortcuts.esc', '取消选中（搜索框内清空搜索）')],
+    ['F3 / Shift+F3', tr('shortcuts.searchNextPrev', '下一个/上一个搜索匹配（搜索框 Enter 同 F3）')],
+    ['Ctrl+Z', tr('shortcuts.undo', '撤回（mac Cmd+Z）')],
+    ['Enter', tr('shortcuts.quickEnter', '底栏输入后 Enter 创建任务')],
+    ['Mouse', tr('shortcuts.mouse', 'Ctrl+点击 多选，Shift+点击 范围选择，双击行 编辑任务')],
+  ];
+  tip.replaceChildren();
+  const titleEl = document.createElement('div');
+  titleEl.className = 'shortcut-tooltip-title';
+  titleEl.textContent = tr('shortcuts.title', '层级视图快捷键');
+  tip.appendChild(titleEl);
+  const listEl = document.createElement('div');
+  listEl.className = 'shortcut-tooltip-list';
+  for (const [key, desc] of rows) {
+    const row = document.createElement('div');
+    row.className = 'shortcut-tooltip-row';
+    if (key === 'Mouse') {
+      const descEl = document.createElement('span');
+      descEl.className = 'shortcut-tooltip-desc shortcut-tooltip-mouse';
+      descEl.textContent = desc;
+      row.appendChild(descEl);
+    } else {
+      const kbd = document.createElement('kbd');
+      kbd.className = 'shortcut-tooltip-key';
+      kbd.textContent = key;
+      const descEl = document.createElement('span');
+      descEl.className = 'shortcut-tooltip-desc';
+      descEl.textContent = desc;
+      row.appendChild(kbd);
+      row.appendChild(descEl);
+    }
+    listEl.appendChild(row);
+  }
+  tip.appendChild(listEl);
+}
+
+function initShortcutTooltip() {
+  const wrap = document.getElementById('shortcutHelpWrap');
+  const btn = document.getElementById('sidebarShortcutBtn');
+  const tip = document.getElementById('shortcutTooltip');
+  if (!wrap || !btn || !tip) return;
+  let timer = null;
+
+  const positionTooltip = () => {
+    const rect = btn.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - tip.offsetWidth - 12);
+    tip.style.left = `${Math.min(rect.left, maxLeft)}px`;
+    tip.style.bottom = `${Math.max(8, window.innerHeight - rect.top + 8)}px`;
+  };
+
+  const show = () => {
+    renderShortcutTooltip();
+    tip.hidden = false;
+    positionTooltip();
+  };
+  const hide = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    tip.hidden = true;
+  };
+
+  wrap.addEventListener('mouseenter', () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { timer = null; show(); }, 350);
+  });
+  wrap.addEventListener('mouseleave', hide);
+  btn.addEventListener('focus', show);
+  btn.addEventListener('blur', hide);
+  window.addEventListener('resize', () => { if (!tip.hidden) positionTooltip(); });
+}
 
 function _formatBackupKindLabel(kind) {
   if (kind === 'daily') return tr('common.refresh', '每日');
@@ -568,6 +648,8 @@ async function init() {
 
   // 1. 初始化原子组件与数据恢复 UI（必须在读取主库之前就绪，保证损坏启动时可恢复）
   window.ModuleApp.Modal.init();
+  window.ModuleApp.PredecessorPicker?.init?.();
+  initShortcutTooltip();
   bindEarlyDataUI();
   window.ModuleApp.DatePicker.init(State);
   window.ModuleApp.ContextMenu.init(State,
@@ -996,6 +1078,7 @@ _api.onDataChange(async (data) => {
       window.ModuleApp.I18n.setLocale(patch.payload.language || 'auto');
       CoreServices.updateViewHeader(window.ModuleApp.State.state.view);
       CoreServices.refreshThemeToggleBtn();
+      renderShortcutTooltip();
     }
     CoreServices.applyConfig(patch.payload);
     CoreServices.refreshProjectScopeSelect();

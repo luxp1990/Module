@@ -21,6 +21,7 @@
       return;
     }
     modal.hidden = true;
+    window.ModuleApp.PredecessorPicker?.closeDropdown?.();
     if (window.ModuleApp.State) {
       window.ModuleApp.State.patch({ modalTask: null }, 'MODAL_CLOSE');
     }
@@ -48,6 +49,8 @@
         e.stopPropagation();
         if (dpOpen) {
           window.ModuleApp.DatePicker?.hide?.();
+        } else if (window.ModuleApp.PredecessorPicker?.isDropdownOpen?.()) {
+          window.ModuleApp.PredecessorPicker.closeDropdown();
         } else {
           _closeTaskModal();
         }
@@ -86,9 +89,10 @@
         });
       });
 
-      document.querySelectorAll('.modal-date-btn').forEach(btn => {
+      document.querySelectorAll('.modal-date-btn[data-target]').forEach(btn => {
         btn.addEventListener('click', e => {
           const target = e.currentTarget.dataset.target;
+          if (!target) return;
           const isStart = target === 'modalStart';
           const inputId = isStart ? 'taskStartDate' : 'taskDeadline';
           const currentValue = document.getElementById(inputId).value;
@@ -127,6 +131,23 @@
     },
 
     closeTaskModal: _closeTaskModal,
+
+    suspendTaskModal() {
+      const modal = document.getElementById('taskModal');
+      if (!modal || modal.hidden) return;
+      window.ModuleApp.PredecessorPicker?.closeDropdown?.();
+      modal.hidden = true;
+      _unbindTaskModalKeys();
+    },
+
+    resumeTaskModal(focusSelector) {
+      const modal = document.getElementById('taskModal');
+      if (!modal) return;
+      modal.hidden = false;
+      _bindTaskModalKeys(modal);
+      const target = focusSelector ? document.querySelector(focusSelector) : document.getElementById('taskContent');
+      setTimeout(() => target?.focus?.(), 30);
+    },
 
     confirm({ title, message } = {}) {
       if (_isConfirmDialogOpen) return Promise.resolve(false);
@@ -253,6 +274,7 @@
       document.getElementById('taskDeadline').value = taskData.deadline || '';
       document.getElementById('taskStartDate').value = taskData.startDate || '';
       document.getElementById('taskNotes').value = taskData.notes || '';
+      window.ModuleApp.PredecessorPicker?.open?.(taskData, mode === 'edit' ? taskData.id : null);
 
       const hintEl = document.getElementById('parentHint');
       if (parentHintText) {

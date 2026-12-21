@@ -280,6 +280,23 @@
         return;
       }
 
+      const predRes = window.ModuleApp.PredecessorPicker?.resolve?.() || { ids: [] };
+      if (predRes.error) {
+        window.ModuleApp.Toast.show(predRes.error, 'error');
+        document.getElementById('taskPredecessors')?.focus();
+        return;
+      }
+      const predecessorIds = Array.isArray(predRes.ids) ? predRes.ids : [];
+      if (predecessorIds.length > 0) {
+        const maxPredDeadline = window.ModuleApp.PredecessorPicker?.getMaxDeadline?.(predecessorIds) || null;
+        if (maxPredDeadline) {
+          startDate = maxPredDeadline;
+          const startEl = document.getElementById('taskStartDate');
+          if (startEl) startEl.value = startDate;
+          window.ModuleApp.Modal.updateDateBtns?.();
+        }
+      }
+
       if (state.view === 'deadline' && !deadline) {
         const td = new Date();
         deadline = `${td.getFullYear()}-${String(td.getMonth() + 1).padStart(2, '0')}-${String(td.getDate()).padStart(2, '0')}`;
@@ -307,13 +324,13 @@
             const tops = state.tasks.filter(t => !t.parentId);
             order = tops.length > 0 ? Math.max(...tops.map(s => s.order || 0)) + 1 : 0;
           }
-          const res = await window.api.tasks.create({ content, deadline, startDate, notes, priority, status, parentId, order });
+          const res = await window.api.tasks.create({ content, deadline, startDate, notes, priority, status, parentId, order, predecessorIds });
           _editedId = res.id;
           if (parentId && state.collapsed.has(parentId)) state.collapsed.delete(parentId);
           window.ModuleApp.Toast.show(tr('toast.taskCreated', '任务已创建'), 'success');
         } else {
           _editedId = state.modalTask.id;
-          await window.api.tasks.update(_editedId, { content, deadline, startDate, priority, status, notes });
+          await window.api.tasks.update(_editedId, { content, deadline, startDate, priority, status, notes, predecessorIds });
           window.ModuleApp.Toast.show(tr('toast.taskUpdated', '任务已更新'), 'success');
         }
 

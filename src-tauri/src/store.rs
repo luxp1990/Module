@@ -596,6 +596,55 @@ impl DataStore {
             if !task.completed && level > MAX_TASK_LEVEL {
                 return Err("此操作会导致任务层级超过五层限制".to_string());
             }
+            let mut seen_preds = HashSet::with_capacity(task.predecessor_ids.len());
+            for pred_id in &task.predecessor_ids {
+                if pred_id.trim().is_empty() {
+                    return Err("前置任务 ID 不能为空".to_string());
+                }
+                if pred_id == &task.id {
+                    return Err("任务不能将自身设为前置任务".to_string());
+                }
+                if !by_id.contains_key(pred_id.as_str()) {
+                    return Err("前置任务不存在".to_string());
+                }
+                if !seen_preds.insert(pred_id.as_str()) {
+                    return Err("前置任务 ID 存在重复".to_string());
+                }
+            }
+        }
+        // 3-color iterative DFS cycle detection on predecessor graph (0 = unvisited, 1 = visiting, 2 = done)
+        let mut state: HashMap<&str, u8> = HashMap::with_capacity(tasks.len());
+        for task in tasks {
+            if state.get(task.id.as_str()).copied().unwrap_or(0) != 0 {
+                continue;
+            }
+            let mut stack: Vec<(&str, bool)> = vec![(task.id.as_str(), false)];
+            while let Some((cur_id, expanded)) = stack.pop() {
+                if expanded {
+                    state.insert(cur_id, 2);
+                    continue;
+                }
+                let st = state.get(cur_id).copied().unwrap_or(0);
+                if st == 2 {
+                    continue;
+                }
+                if st == 1 {
+                    return Err("前置任务存在循环引用".to_string());
+                }
+                state.insert(cur_id, 1);
+                stack.push((cur_id, true));
+                if let Some(cur_task) = by_id.get(cur_id) {
+                    for pred_id in &cur_task.predecessor_ids {
+                        let pst = state.get(pred_id.as_str()).copied().unwrap_or(0);
+                        if pst == 1 {
+                            return Err("前置任务存在循环引用".to_string());
+                        }
+                        if pst == 0 {
+                            stack.push((pred_id.as_str(), false));
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -895,6 +944,75 @@ impl DataStore {
         Self::normalize_task_date(&v, label)
     }
 
+    fn normalize_predecessor_ids(ids: &[String]) -> Result<Vec<String>, String> {
+        let mut seen: HashSet<String> = HashSet::with_capacity(ids.len());
+        let mut out: Vec<String> = Vec::with_capacity(ids.len());
+        for raw in ids {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("前置任务 ID 不能为空".to_string());
+            }
+            if seen.insert(trimmed.to_string()) {
+                out.push(trimmed.to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    fn normalize_predecessor_ids_value(v: &Value) -> Result<Vec<String>, String> {
+        if v.is_null() {
+            return Ok(Vec::new());
+        }
+        let arr = v
+            .as_array()
+            .ok_or_else(|| "前置任务 ID 必须是字符串数组或 null".to_string())?;
+        let mut raw = Vec::with_capacity(arr.len());
+        for item in arr {
+            let s = item
+                .as_str()
+                .ok_or_else(|| "前置任务 ID 数组元素必须是字符串".to_string())?;
+            raw.push(s.to_string());
+        }
+        Self::normalize_predecessor_ids(&raw)
+    }
+
+    fn compute_predecessor_start_date(&self, task_idx: usize) -> Option<String> {
+        let pred_ids = &self.data.tasks[task_idx].predecessor_ids;
+        if pred_ids.is_empty() {
+            return None;
+        }
+        let pred_set: HashSet<&str> = pred_ids.iter().map(String::as_str).collect();
+        self.data
+            .tasks
+            .iter()
+            .filter(|t| pred_set.contains(t.id.as_str()))
+            .filter_map(|t| t.deadline.as_deref())
+            .max()
+            .map(str::to_string)
+    }
+
+    fn apply_predecessor_start_date(&mut self, task_id: &str) -> bool {
+        let Some(task_idx) = self.data.tasks.iter().position(|t| t.id == task_id) else {
+            return false;
+        };
+        if let Some(new_start) = self.compute_predecessor_start_date(task_idx) {
+            if self.data.tasks[task_idx].start_date.as_deref() != Some(new_start.as_str()) {
+                self.data.tasks[task_idx].start_date = Some(new_start);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn remove_deleted_predecessor_refs(&mut self, deleted_ids: &HashSet<String>) {
+        if deleted_ids.is_empty() {
+            return;
+        }
+        for task in &mut self.data.tasks {
+            task.predecessor_ids.retain(|pid| !deleted_ids.contains(pid));
+        }
+    }
+
     fn create_task_inner(&mut self, mut task: Task) -> Result<Task, String> {
         if task.id.is_empty() {
             task.id = Uuid::new_v4().to_string();
@@ -904,6 +1022,7 @@ impl DataStore {
         task.priority = Self::normalize_opt_string_priority(&task.priority)?;
         task.deadline = Self::normalize_opt_string_date(&task.deadline, "截止日期")?;
         task.start_date = Self::normalize_opt_string_date(&task.start_date, "开始日期")?;
+        task.predecessor_ids = Self::normalize_predecessor_ids(&task.predecessor_ids)?;
 
         // Validate hierarchy limit
         if let Some(ref pid) = task.parent_id {
@@ -924,14 +1043,22 @@ impl DataStore {
 
         let task_id = task.id.clone();
         self.push_undo("创建任务");
-        self.data.tasks.push(task.clone());
+        self.data.tasks.push(task);
         Self::validate_tasks(&self.data.tasks)?;
 
+        self.apply_predecessor_start_date(&task_id);
         if self.data.config.auto_plan {
             self.propagate_dates_to_ancestors(&task_id, false);
         }
 
-        Ok(task)
+        let created = self
+            .data
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .cloned()
+            .ok_or_else(|| "Task not found".to_string())?;
+        Ok(created)
     }
 
     fn batch_create_tasks_inner(&mut self, tasks: Vec<Task>) -> Result<Vec<Task>, String> {
@@ -945,6 +1072,7 @@ impl DataStore {
             t.priority = Self::normalize_opt_string_priority(&t.priority)?;
             t.deadline = Self::normalize_opt_string_date(&t.deadline, "截止日期")?;
             t.start_date = Self::normalize_opt_string_date(&t.start_date, "开始日期")?;
+            t.predecessor_ids = Self::normalize_predecessor_ids(&t.predecessor_ids)?;
             if t.id.is_empty() {
                 t.id = Uuid::new_v4().to_string();
             }
@@ -956,16 +1084,23 @@ impl DataStore {
             prepared.push(t);
         }
 
+        let created_ids: Vec<String> = prepared.iter().map(|t| t.id.clone()).collect();
         self.push_undo("批量创建任务");
-        let created = prepared.clone();
         self.data.tasks.extend(prepared);
 
         Self::validate_tasks(&self.data.tasks)?;
+        for cid in &created_ids {
+            self.apply_predecessor_start_date(cid);
+        }
         if self.data.config.auto_plan {
-            let seeds: Vec<(String, bool)> = created.iter().map(|t| (t.id.clone(), false)).collect();
+            let seeds: Vec<(String, bool)> = created_ids.iter().map(|id| (id.clone(), false)).collect();
             self.propagate_dates_from_seeds(seeds);
         }
 
+        let created: Vec<Task> = created_ids
+            .iter()
+            .filter_map(|id| self.data.tasks.iter().find(|t| &t.id == id).cloned())
+            .collect();
         Ok(created)
     }
 
@@ -983,6 +1118,7 @@ impl DataStore {
         let mut staged_status: Option<Option<String>> = None;
         let mut staged_order: Option<Option<Value>> = None;
         let mut staged_parent_id: Option<Option<String>> = None;
+        let mut staged_predecessor_ids: Option<Vec<String>> = None;
 
         for (k, v) in map {
             match k.as_str() {
@@ -1038,6 +1174,9 @@ impl DataStore {
                     };
                     staged_parent_id = Some(np);
                 }
+                "predecessorIds" => {
+                    staged_predecessor_ids = Some(Self::normalize_predecessor_ids_value(&v)?);
+                }
                 "id" | "completed" | "completedAt" | "createdAt" | "updatedAt" => {}
                 _ => return Err(format!("未知字段: {}", k)),
             }
@@ -1077,11 +1216,15 @@ impl DataStore {
                     new_parent_changed = true;
                 }
             }
+            if let Some(preds) = staged_predecessor_ids {
+                task.predecessor_ids = preds;
+            }
             task.updated_at = Some(Utc::now().to_rfc3339());
         }
 
         Self::validate_tasks(&self.data.tasks)?;
         if self.data.tasks[task_idx].content.trim().is_empty() { return Err("任务内容不能为空".into()); }
+        self.apply_predecessor_start_date(id);
         if self.data.config.auto_plan {
             let mut seeds = vec![(id.to_string(), true)];
             if new_parent_changed {
@@ -1194,8 +1337,9 @@ impl DataStore {
             }
         }
 
+        self.data.tasks.retain(|t| !to_delete.contains(&t.id));
+        self.remove_deleted_predecessor_refs(&to_delete);
         let deleted_ids: Vec<String> = to_delete.into_iter().collect();
-        self.data.tasks.retain(|t| !deleted_ids.contains(&t.id));
 
         if self.data.config.auto_plan {
             if let Some(ref pid) = parent_id {
@@ -1256,6 +1400,7 @@ impl DataStore {
             .filter(|t| to_delete.contains(&t.id)).filter_map(|t| t.parent_id.clone())
             .filter(|pid| !to_delete.contains(pid)).collect();
         self.data.tasks.retain(|t| !to_delete.contains(&t.id));
+        self.remove_deleted_predecessor_refs(&to_delete);
         if self.data.config.auto_plan {
             let seeds: Vec<(String, bool)> = affected_parents.into_iter().map(|pid| (pid, false)).collect();
             self.propagate_dates_from_seeds(seeds);
@@ -1413,8 +1558,17 @@ impl DataStore {
 
         let surviving_ids: HashSet<String> = self.data.tasks.iter().map(|t| t.id.clone()).collect();
         for task in &mut self.data.tasks {
+            let mut changed = false;
             if task.parent_id.as_ref().is_some_and(|pid| !surviving_ids.contains(pid)) {
                 task.parent_id = None;
+                changed = true;
+            }
+            let before_preds = task.predecessor_ids.len();
+            task.predecessor_ids.retain(|pid| surviving_ids.contains(pid));
+            if task.predecessor_ids.len() != before_preds {
+                changed = true;
+            }
+            if changed {
                 task.updated_at = Some(Utc::now().to_rfc3339());
             }
         }
@@ -2189,5 +2343,194 @@ mod tests {
         store.data.deleted_weekly_reports.push(last_week.clone());
         let generated = store.try_auto_weekly_report();
         assert!(generated.is_empty());
+    }
+
+    struct TempStore(DataStore, PathBuf);
+
+    impl TempStore {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("module-pred-test-{}", Uuid::new_v4().simple()));
+            let _ = fs::create_dir_all(&dir);
+            let path = dir.join("tasks-data.json");
+            Self(DataStore::for_path(path), dir)
+        }
+    }
+
+    impl Drop for TempStore {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.1);
+        }
+    }
+
+    fn make_task(id: &str, start: Option<&str>, deadline: Option<&str>, preds: &[&str]) -> Task {
+        serde_json::from_value(json!({
+            "id": id,
+            "content": id,
+            "startDate": start,
+            "deadline": deadline,
+            "predecessorIds": preds
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn test_legacy_json_without_predecessor_ids() {
+        let legacy = json!({
+            "id": "legacy-1",
+            "content": "旧任务",
+            "deadline": "2026-05-01"
+        });
+        let task: Task = serde_json::from_value(legacy).unwrap();
+        assert!(task.predecessor_ids.is_empty());
+        assert!(!task.extra.contains_key("predecessorIds"));
+
+        let serialized = serde_json::to_value(&task).unwrap();
+        assert!(serialized.get("predecessorIds").is_none());
+
+        let with_pred: Task = serde_json::from_value(json!({
+            "id": "new-1",
+            "content": "新任务",
+            "predecessorIds": ["legacy-1"]
+        }))
+        .unwrap();
+        assert_eq!(with_pred.predecessor_ids, vec!["legacy-1"]);
+        assert!(!with_pred.extra.contains_key("predecessorIds"));
+        let serialized_with = serde_json::to_value(&with_pred).unwrap();
+        assert_eq!(serialized_with.get("predecessorIds"), Some(&json!(["legacy-1"])));
+    }
+
+    #[test]
+    fn test_update_predecessor_sets_start_date_to_max_deadline() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("p1", None, Some("2026-05-01"), &[])).unwrap();
+        s.create_task(make_task("p2", None, Some("2026-05-10"), &[])).unwrap();
+        s.create_task(make_task("t", Some("2026-04-01"), Some("2026-05-20"), &[])).unwrap();
+
+        let updated = s.update_task("t", json!({ "predecessorIds": ["p1", "p2"] })).unwrap();
+        assert_eq!(updated.start_date.as_deref(), Some("2026-05-10"));
+
+        // Updating unrelated field recalculates start_date from current predecessor_ids
+        s.update_task("p2", json!({ "deadline": "2026-05-15" })).unwrap();
+        let recalculated = s.update_task("t", json!({ "notes": "recalc" })).unwrap();
+        assert_eq!(recalculated.start_date.as_deref(), Some("2026-05-15"));
+
+        // Clearing predecessorIds with null allows explicit startDate to take effect
+        let cleared = s.update_task("t", json!({ "predecessorIds": null, "startDate": "2026-04-12" })).unwrap();
+        assert!(cleared.predecessor_ids.is_empty());
+        assert_eq!(cleared.start_date.as_deref(), Some("2026-04-12"));
+    }
+
+    #[test]
+    fn test_predecessor_without_deadline_keeps_start_date() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("p", None, None, &[])).unwrap();
+        s.create_task(make_task("t", Some("2026-04-10"), Some("2026-05-01"), &[])).unwrap();
+
+        let updated = s.update_task("t", json!({ "predecessorIds": ["p"] })).unwrap();
+        assert_eq!(updated.start_date.as_deref(), Some("2026-04-10"));
+    }
+
+    #[test]
+    fn test_predecessor_self_reference_error() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("t", None, None, &[])).unwrap();
+
+        let err = s.update_task("t", json!({ "predecessorIds": ["t"] })).unwrap_err();
+        assert!(err.contains("自身"));
+        assert!(s.get_task("t").unwrap().predecessor_ids.is_empty());
+    }
+
+    #[test]
+    fn test_predecessor_transitive_cycle_error() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("c", None, None, &[])).unwrap();
+        s.create_task(make_task("b", None, None, &["c"])).unwrap();
+        s.create_task(make_task("a", None, None, &["b"])).unwrap();
+
+        let err = s.update_task("c", json!({ "predecessorIds": ["a"] })).unwrap_err();
+        assert!(err.contains("循环引用"));
+        assert!(s.get_task("c").unwrap().predecessor_ids.is_empty());
+    }
+
+    #[test]
+    fn test_predecessor_nonexistent_id_error() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("t", None, None, &[])).unwrap();
+
+        let err = s.update_task("t", json!({ "predecessorIds": ["missing"] })).unwrap_err();
+        assert!(err.contains("不存在"));
+        assert!(s.get_task("t").unwrap().predecessor_ids.is_empty());
+    }
+
+    #[test]
+    fn test_delete_predecessor_cleans_refs_and_allows_subsequent_update() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("a", None, Some("2026-05-01"), &[])).unwrap();
+        s.create_task(make_task("b", None, Some("2026-05-10"), &["a"])).unwrap();
+
+        s.delete_task("a").unwrap();
+        assert!(s.get_task("b").unwrap().predecessor_ids.is_empty());
+        let updated = s.update_task("b", json!({ "notes": "ok" })).unwrap();
+        assert_eq!(updated.notes.as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn test_predecessor_dedup_and_trim() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("p1", None, None, &[])).unwrap();
+        s.create_task(make_task("p2", None, None, &[])).unwrap();
+
+        let created = s.create_task(make_task("t", None, None, &[" p1 ", "p2", "p1"])).unwrap();
+        assert_eq!(created.predecessor_ids, vec!["p1", "p2"]);
+
+        let updated = s.update_task("t", json!({ "predecessorIds": ["p2", " p1 ", "p2"] })).unwrap();
+        assert_eq!(updated.predecessor_ids, vec!["p2", "p1"]);
+
+        assert!(s.update_task("t", json!({ "predecessorIds": ["   "] })).is_err());
+    }
+
+    #[test]
+    fn test_batch_create_mutual_predecessor_refs() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        let created = s
+            .batch_create_tasks(vec![
+                make_task("b", Some("2026-04-01"), Some("2026-06-15"), &["a"]),
+                make_task("a", None, Some("2026-06-01"), &[]),
+            ])
+            .unwrap();
+        assert_eq!(created[0].id, "b");
+        assert_eq!(created[0].start_date.as_deref(), Some("2026-06-01"));
+    }
+
+    #[test]
+    fn test_import_rejects_predecessor_cycle_and_dangling() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("keep", None, None, &[])).unwrap();
+
+        let cyclic = json!({
+            "tasks": [
+                { "id": "x", "content": "x", "predecessorIds": ["y"] },
+                { "id": "y", "content": "y", "predecessorIds": ["x"] }
+            ]
+        });
+        assert!(s.import_snapshot(cyclic, "replace").is_err());
+        assert!(s.get_task("keep").is_some());
+
+        let dangling = json!({
+            "tasks": [
+                { "id": "x", "content": "x", "predecessorIds": ["nope"] }
+            ]
+        });
+        assert!(s.import_snapshot(dangling, "replace").is_err());
+        assert!(s.get_task("keep").is_some());
     }
 }

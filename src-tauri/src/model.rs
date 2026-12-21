@@ -30,6 +30,8 @@ pub struct Task {
     pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub predecessor_ids: Vec<String>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
