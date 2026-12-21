@@ -103,6 +103,9 @@
             value: currentValue
           }, (_tgt, val) => {
             document.getElementById(inputId).value = val || '';
+            if (isStart) {
+              window.ModuleApp.PredecessorPicker?.markStartDateManual?.();
+            }
             window.ModuleApp.Modal.updateDateBtns();
           });
         });
@@ -112,6 +115,11 @@
       ['taskStartDate', 'taskDeadline'].forEach(id => {
         const input = document.getElementById(id);
         if (!input) return;
+        if (id === 'taskStartDate') {
+          input.addEventListener('input', () => {
+            window.ModuleApp.PredecessorPicker?.markStartDateManual?.();
+          });
+        }
         input.addEventListener('blur', () => {
           input.value = Modal.normalizeDateInput(input.value);
         });

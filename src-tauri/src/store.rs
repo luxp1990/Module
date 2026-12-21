@@ -976,19 +976,142 @@ impl DataStore {
         Self::normalize_predecessor_ids(&raw)
     }
 
+    fn is_valid_date_str(s: &str) -> bool {
+        let b = s.as_bytes();
+        b.len() == 10
+            && b[4] == b'-'
+            && b[7] == b'-'
+            && b[0..4].iter().all(|c| c.is_ascii_digit())
+            && b[5..7].iter().all(|c| c.is_ascii_digit())
+            && b[8..10].iter().all(|c| c.is_ascii_digit())
+    }
+
+    /// 有效截止：自身 + 活跃子孙最大值，否则继承最近祖先
+    fn effective_deadline(&self, task_id: &str) -> Option<String> {
+        let root_idx = self.data.tasks.iter().position(|t| t.id == task_id)?;
+        let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(self.data.tasks.len());
+        let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (idx, t) in self.data.tasks.iter().enumerate() {
+            by_id.insert(t.id.as_str(), idx);
+            if let Some(ref pid) = t.parent_id {
+                children.entry(pid.as_str()).or_default().push(idx);
+            }
+        }
+        let root = &self.data.tasks[root_idx];
+        let mut max_dl: Option<&str> = root
+            .deadline
+            .as_deref()
+            .filter(|d| Self::is_valid_date_str(d));
+        let mut visited: HashSet<&str> = HashSet::new();
+        visited.insert(root.id.as_str());
+        let mut stack: Vec<usize> = children.get(root.id.as_str()).cloned().unwrap_or_default();
+        while let Some(idx) = stack.pop() {
+            let cur = &self.data.tasks[idx];
+            if !visited.insert(cur.id.as_str()) {
+                continue;
+            }
+            if !cur.completed {
+                if let Some(d) = cur.deadline.as_deref().filter(|d| Self::is_valid_date_str(d)) {
+                    if max_dl.is_none_or(|m| d > m) {
+                        max_dl = Some(d);
+                    }
+                }
+            }
+            if let Some(kids) = children.get(cur.id.as_str()) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+        if let Some(dl) = max_dl {
+            return Some(dl.to_string());
+        }
+        let mut seen_anc: HashSet<&str> = HashSet::new();
+        seen_anc.insert(root.id.as_str());
+        let mut cur_parent = root.parent_id.as_deref();
+        while let Some(pid) = cur_parent {
+            if !seen_anc.insert(pid) {
+                break;
+            }
+            let Some(&p_idx) = by_id.get(pid) else { break };
+            let parent = &self.data.tasks[p_idx];
+            if let Some(d) = parent.deadline.as_deref().filter(|d| Self::is_valid_date_str(d)) {
+                return Some(d.to_string());
+            }
+            cur_parent = parent.parent_id.as_deref();
+        }
+        None
+    }
+
+    fn effective_deadline_snapshot(&self) -> HashMap<String, Option<String>> {
+        self.data
+            .tasks
+            .iter()
+            .map(|t| (t.id.clone(), self.effective_deadline(&t.id)))
+            .collect()
+    }
+
+    /// 冲突只推迟级联：有效截止变晚的任务为种子，后继开始早于前置最晚有效截止时
+    /// 推迟到该截止当天（截止早于新开始时一并推迟，保证传递）；提前不动、已完成不动、防环。
+    fn cascade_predecessor_postpone(&mut self, before: &HashMap<String, Option<String>>) {
+        let mut triggered: HashSet<String> = HashSet::new();
+        for t in &self.data.tasks {
+            let after = self.effective_deadline(&t.id);
+            let increased = match (before.get(&t.id), &after) {
+                (Some(Some(b)), Some(a)) => a > b,
+                (Some(None), Some(_)) => true,
+                _ => false,
+            };
+            if increased {
+                triggered.insert(t.id.clone());
+            }
+        }
+        if triggered.is_empty() {
+            return;
+        }
+        let n = self.data.tasks.len();
+        for _ in 0..=n {
+            let mut pushed_any = false;
+            for idx in 0..n {
+                let task = &self.data.tasks[idx];
+                if task.completed || task.predecessor_ids.is_empty() {
+                    continue;
+                }
+                if !task.predecessor_ids.iter().any(|pid| triggered.contains(pid)) {
+                    continue;
+                }
+                let Some(constraint) = self.compute_predecessor_start_date(idx) else {
+                    continue;
+                };
+                let needs_push = match task.start_date.as_deref() {
+                    Some(sd) => constraint.as_str() > sd,
+                    None => true,
+                };
+                if !needs_push {
+                    continue;
+                }
+                let task = &mut self.data.tasks[idx];
+                task.start_date = Some(constraint.clone());
+                if task.deadline.as_deref().is_some_and(|d| d < constraint.as_str()) {
+                    task.deadline = Some(constraint);
+                }
+                task.updated_at = Some(Utc::now().to_rfc3339());
+                triggered.insert(task.id.clone());
+                pushed_any = true;
+            }
+            if !pushed_any {
+                break;
+            }
+        }
+    }
+
     fn compute_predecessor_start_date(&self, task_idx: usize) -> Option<String> {
         let pred_ids = &self.data.tasks[task_idx].predecessor_ids;
         if pred_ids.is_empty() {
             return None;
         }
-        let pred_set: HashSet<&str> = pred_ids.iter().map(String::as_str).collect();
-        self.data
-            .tasks
+        pred_ids
             .iter()
-            .filter(|t| pred_set.contains(t.id.as_str()))
-            .filter_map(|t| t.deadline.as_deref())
+            .filter_map(|pid| self.effective_deadline(pid))
             .max()
-            .map(str::to_string)
     }
 
     fn apply_predecessor_start_date(&mut self, task_id: &str) -> bool {
@@ -1184,6 +1307,12 @@ impl DataStore {
 
         self.push_undo("更新任务");
 
+        let eff_before = self.effective_deadline_snapshot();
+        let old_pred_set: HashSet<String> = self.data.tasks[task_idx]
+            .predecessor_ids
+            .iter()
+            .cloned()
+            .collect();
         let old_parent = self.data.tasks[task_idx].parent_id.clone();
         let mut new_parent_changed = false;
 
@@ -1224,7 +1353,21 @@ impl DataStore {
 
         Self::validate_tasks(&self.data.tasks)?;
         if self.data.tasks[task_idx].content.trim().is_empty() { return Err("任务内容不能为空".into()); }
-        self.apply_predecessor_start_date(id);
+        // 手动开始日期保护：仅前置集合变化、或前置非空且开始为空时按前置重算
+        let pred_changed = {
+            let new_pred_set: HashSet<String> = self.data.tasks[task_idx]
+                .predecessor_ids
+                .iter()
+                .cloned()
+                .collect();
+            new_pred_set != old_pred_set
+        };
+        let should_apply_pred = pred_changed
+            || (!self.data.tasks[task_idx].predecessor_ids.is_empty()
+                && self.data.tasks[task_idx].start_date.is_none());
+        if should_apply_pred {
+            self.apply_predecessor_start_date(id);
+        }
         if self.data.config.auto_plan {
             let mut seeds = vec![(id.to_string(), true)];
             if new_parent_changed {
@@ -1234,6 +1377,7 @@ impl DataStore {
             }
             self.propagate_dates_from_seeds(seeds);
         }
+        self.cascade_predecessor_postpone(&eff_before);
 
         Ok(self.data.tasks[task_idx].clone())
     }
@@ -2410,10 +2554,12 @@ mod tests {
         let updated = s.update_task("t", json!({ "predecessorIds": ["p1", "p2"] })).unwrap();
         assert_eq!(updated.start_date.as_deref(), Some("2026-05-10"));
 
-        // Updating unrelated field recalculates start_date from current predecessor_ids
+        // Predecessor postponement cascades immediately (conflict-only push)
         s.update_task("p2", json!({ "deadline": "2026-05-15" })).unwrap();
-        let recalculated = s.update_task("t", json!({ "notes": "recalc" })).unwrap();
-        assert_eq!(recalculated.start_date.as_deref(), Some("2026-05-15"));
+        assert_eq!(s.get_task("t").unwrap().start_date.as_deref(), Some("2026-05-15"));
+        // Unrelated update keeps start_date (manual protection)
+        let kept = s.update_task("t", json!({ "notes": "keep" })).unwrap();
+        assert_eq!(kept.start_date.as_deref(), Some("2026-05-15"));
 
         // Clearing predecessorIds with null allows explicit startDate to take effect
         let cleared = s.update_task("t", json!({ "predecessorIds": null, "startDate": "2026-04-12" })).unwrap();
@@ -2532,5 +2678,89 @@ mod tests {
         });
         assert!(s.import_snapshot(dangling, "replace").is_err());
         assert!(s.get_task("keep").is_some());
+    }
+
+    #[test]
+    fn test_predecessor_effective_deadline_inherits_from_ancestor() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("parent", None, Some("2026-05-08"), &[])).unwrap();
+        let child: Task = serde_json::from_value(json!({
+            "id": "pred", "content": "pred", "parentId": "parent"
+        })).unwrap();
+        s.create_task(child).unwrap();
+        s.create_task(make_task("t", None, Some("2026-05-20"), &[])).unwrap();
+        let updated = s.update_task("t", json!({ "predecessorIds": ["pred"] })).unwrap();
+        assert_eq!(updated.start_date.as_deref(), Some("2026-05-08"));
+    }
+
+    #[test]
+    fn test_predecessor_effective_deadline_from_active_descendants() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("pred", None, None, &[])).unwrap();
+        let c1: Task = serde_json::from_value(json!({
+            "id": "c1", "content": "c1", "parentId": "pred", "deadline": "2026-05-12"
+        })).unwrap();
+        let c2: Task = serde_json::from_value(json!({
+            "id": "c2", "content": "c2", "parentId": "pred", "deadline": "2026-05-30"
+        })).unwrap();
+        s.create_task(c1).unwrap();
+        s.create_task(c2).unwrap();
+        s.complete_task("c2").unwrap();
+        s.create_task(make_task("t", None, Some("2026-06-01"), &[])).unwrap();
+        let updated = s.update_task("t", json!({ "predecessorIds": ["pred"] })).unwrap();
+        assert_eq!(updated.start_date.as_deref(), Some("2026-05-12"));
+    }
+
+    #[test]
+    fn test_predecessor_preserves_manual_start_date() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("p1", None, Some("2026-05-01"), &[])).unwrap();
+        s.create_task(make_task("p2", None, Some("2026-05-20"), &[])).unwrap();
+        let created = s.create_task(make_task("t", None, Some("2026-06-01"), &["p1"])).unwrap();
+        assert_eq!(created.start_date.as_deref(), Some("2026-05-01"));
+        let manual = s.update_task("t", json!({ "startDate": "2026-05-05" })).unwrap();
+        assert_eq!(manual.start_date.as_deref(), Some("2026-05-05"));
+        let unrelated = s.update_task("t", json!({ "notes": "manual" })).unwrap();
+        assert_eq!(unrelated.start_date.as_deref(), Some("2026-05-05"));
+        let backfilled = s.update_task("t", json!({ "startDate": null })).unwrap();
+        assert_eq!(backfilled.start_date.as_deref(), Some("2026-05-01"));
+        let recalced = s.update_task("t", json!({ "predecessorIds": ["p1", "p2"] })).unwrap();
+        assert_eq!(recalced.start_date.as_deref(), Some("2026-05-20"));
+    }
+
+    #[test]
+    fn test_cascade_postpone_only_and_transitive() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("a", None, Some("2026-05-01"), &[])).unwrap();
+        s.create_task(make_task("b", None, Some("2026-05-03"), &["a"])).unwrap();
+        s.create_task(make_task("c", None, Some("2026-05-04"), &["b"])).unwrap();
+        assert_eq!(s.get_task("b").unwrap().start_date.as_deref(), Some("2026-05-01"));
+        assert_eq!(s.get_task("c").unwrap().start_date.as_deref(), Some("2026-05-03"));
+        // Postpone a beyond b's deadline: b start+deadline pushed, c cascades
+        s.update_task("a", json!({ "deadline": "2026-05-10" })).unwrap();
+        let b = s.get_task("b").unwrap();
+        assert_eq!(b.start_date.as_deref(), Some("2026-05-10"));
+        assert_eq!(b.deadline.as_deref(), Some("2026-05-10"));
+        let c = s.get_task("c").unwrap();
+        assert_eq!(c.start_date.as_deref(), Some("2026-05-10"));
+        assert_eq!(c.deadline.as_deref(), Some("2026-05-10"));
+        // Moving predecessor earlier does not pull successors back
+        s.update_task("a", json!({ "deadline": "2026-05-02" })).unwrap();
+        assert_eq!(s.get_task("b").unwrap().start_date.as_deref(), Some("2026-05-10"));
+    }
+
+    #[test]
+    fn test_cascade_skips_completed_successor() {
+        let mut ts = TempStore::new();
+        let s = &mut ts.0;
+        s.create_task(make_task("a", None, Some("2026-05-01"), &[])).unwrap();
+        s.create_task(make_task("b", None, Some("2026-05-03"), &["a"])).unwrap();
+        s.complete_task("b").unwrap();
+        s.update_task("a", json!({ "deadline": "2026-05-10" })).unwrap();
+        assert_eq!(s.get_task("b").unwrap().start_date.as_deref(), Some("2026-05-01"));
     }
 }

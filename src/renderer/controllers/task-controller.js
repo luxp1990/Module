@@ -287,7 +287,10 @@
         return;
       }
       const predecessorIds = Array.isArray(predRes.ids) ? predRes.ids : [];
-      if (predecessorIds.length > 0) {
+      if (
+        predecessorIds.length > 0 &&
+        window.ModuleApp.PredecessorPicker?.shouldSyncOnSave?.(predecessorIds, startDate)
+      ) {
         const maxPredDeadline = window.ModuleApp.PredecessorPicker?.getMaxDeadline?.(predecessorIds) || null;
         if (maxPredDeadline) {
           startDate = maxPredDeadline;
@@ -312,6 +315,8 @@
         return;
       }
 
+      // 级联推迟提示：保存前快照各任务开始日期，保存后比对被推迟的后继
+      const _startBefore = new Map((state.tasks || []).map(t => [t.id, t.startDate || null]));
       try {
         let _editedId = null;
         if (state.modalTask?.mode === 'create') {
@@ -336,6 +341,20 @@
 
         window.ModuleApp.Modal.closeTaskModal();
         await this._deps.loadTasks();
+        const _pushed = (this._state.state.tasks || []).filter(t =>
+          t.id !== _editedId &&
+          Array.isArray(t.predecessorIds) && t.predecessorIds.length > 0 &&
+          t.startDate && _startBefore.has(t.id) &&
+          (!_startBefore.get(t.id) || t.startDate > _startBefore.get(t.id))
+        );
+        if (_pushed.length > 0) {
+          window.ModuleApp.Toast.show(
+            tr('modal.predecessorsCascade', '前置任务延期，已自动推迟开始：{names}', {
+              names: _pushed.map(t => `${t.content}（${t.startDate}）`).join('、')
+            }),
+            'info'
+          );
+        }
         await this.applyAutoPlan(_editedId);
         this._deps.render();
         await this._deps.refreshUndoUI();
