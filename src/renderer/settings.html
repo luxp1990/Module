@@ -104,22 +104,160 @@
     max-width: 100%;
     text-align: left;
   }
+  .model-picker {
+    position: relative;
+    width: 220px;
+    max-width: 100%;
+    min-width: 0;
+  }
   .model-input-wrap {
     display: flex;
     align-items: center;
     gap: 6px;
-    width: 220px;
-    max-width: 100%;
+    width: 100%;
+    min-width: 0;
   }
-  .model-input-wrap input[type="text"] {
+  .model-combo {
+    position: relative;
+    display: flex;
+    align-items: center;
     flex: 1;
     min-width: 0;
-    width: auto;
+  }
+  .model-combo input[type="text"] {
+    width: 100%;
+    min-width: 0;
+    padding-right: 24px;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .model-toggle-btn {
+    position: absolute;
+    right: 2px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 20px;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: #94a3b8;
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0;
+  }
+  .model-toggle-btn:hover {
+    color: #e2e8f0;
+    background: rgba(148, 163, 184, 0.16);
   }
   .model-fetch-btn {
     flex-shrink: 0;
     white-space: nowrap;
     padding: 5px 8px;
+  }
+  .model-dropdown {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    width: min(320px, calc(100vw - 64px));
+    background: #0f172a;
+    border: 1px solid #475569;
+    border-radius: 8px;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+    z-index: 60;
+    overflow: hidden;
+  }
+  .model-dropdown[hidden] {
+    display: none;
+  }
+  .model-dropdown-search-wrap {
+    padding: 6px;
+    border-bottom: 1px solid #334155;
+  }
+  .field .model-dropdown-search {
+    width: 100%;
+    max-width: 100%;
+    padding: 5px 8px;
+    font-size: 12px;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .model-dropdown-list {
+    list-style: none;
+    margin: 0;
+    padding: 4px;
+    max-height: 200px;
+    overflow-y: auto;
+  }
+  .model-dropdown-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 5px;
+    font-size: 12px;
+    line-height: 1.35;
+    color: #e2e8f0;
+    cursor: pointer;
+    word-break: break-all;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .model-dropdown-item:hover,
+  .model-dropdown-item.is-active {
+    background: rgba(99, 102, 241, 0.28);
+    color: #f8fafc;
+  }
+  .model-dropdown-item.is-selected {
+    color: #a5b4fc;
+    font-weight: 600;
+  }
+  .model-dropdown-item.is-selected::after {
+    content: '✓';
+    flex-shrink: 0;
+    font-size: 11px;
+    color: #818cf8;
+  }
+  .model-dropdown-empty {
+    padding: 10px 10px;
+    font-size: 12px;
+    color: #94a3b8;
+    text-align: center;
+    line-height: 1.4;
+  }
+  body:not(.theme-dark) .model-toggle-btn {
+    color: #64748b;
+  }
+  body:not(.theme-dark) .model-toggle-btn:hover {
+    color: #0f172a;
+    background: rgba(15, 23, 42, 0.08);
+  }
+  body:not(.theme-dark) .model-dropdown {
+    background: #ffffff;
+    border-color: #cbd5e1;
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+  }
+  body:not(.theme-dark) .model-dropdown-search-wrap {
+    border-bottom-color: #e2e8f0;
+  }
+  body:not(.theme-dark) .model-dropdown-item {
+    color: #1e293b;
+  }
+  body:not(.theme-dark) .model-dropdown-item:hover,
+  body:not(.theme-dark) .model-dropdown-item.is-active {
+    background: #eef2ff;
+    color: #1e293b;
+  }
+  body:not(.theme-dark) .model-dropdown-item.is-selected {
+    color: #4338ca;
+  }
+  body:not(.theme-dark) .model-dropdown-empty {
+    color: #64748b;
   }
   .field input:focus,
   .field select:focus,
@@ -351,13 +489,51 @@
     <label for="aiBaseUrl" data-i18n="settings.aiBaseUrl">Base URL</label>
     <input type="text" id="aiBaseUrl" data-i18n-placeholder="settings.aiBaseUrlPlaceholder" placeholder="可选，自定义接口地址" />
   </div>
-  <div class="field">
+  <div class="field field-model">
     <label for="aiModel" data-i18n="settings.aiModel">模型名称</label>
-    <div class="model-input-wrap">
-      <input type="text" id="aiModel" list="aiModelSuggestions" data-i18n-placeholder="settings.aiModelPlaceholder" placeholder="例如：gpt-4o-mini / deepseek-chat / gemini-2.5-flash" />
-      <button type="button" class="btn btn-secondary btn-xs model-fetch-btn" id="fetchModelsBtn">拉取模型</button>
+    <div class="model-picker" id="modelPicker">
+      <div class="model-input-wrap">
+        <div class="model-combo">
+          <input
+            type="text"
+            id="aiModel"
+            autocomplete="off"
+            spellcheck="false"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="false"
+            aria-controls="aiModelDropdown"
+            data-i18n-placeholder="settings.aiModelPlaceholder"
+            placeholder="例如：gpt-4o-mini / deepseek-chat / gemini-2.5-flash"
+          />
+          <button
+            type="button"
+            class="model-toggle-btn"
+            id="toggleModelsBtn"
+            aria-label="展开模型列表"
+            aria-expanded="false"
+            aria-controls="aiModelDropdown"
+            title="展开/收起模型列表"
+          >▾</button>
+        </div>
+        <button type="button" class="btn btn-secondary btn-xs model-fetch-btn" id="fetchModelsBtn">拉取模型</button>
+      </div>
+      <div class="model-dropdown" id="aiModelDropdown" hidden>
+        <div class="model-dropdown-search-wrap">
+          <input
+            type="text"
+            id="aiModelSearch"
+            class="model-dropdown-search"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="搜索过滤模型..."
+            aria-label="搜索过滤模型"
+          />
+        </div>
+        <ul class="model-dropdown-list" id="aiModelList" role="listbox" aria-label="模型列表"></ul>
+        <div class="model-dropdown-empty" id="aiModelEmpty" hidden>无匹配模型，可直接在输入框中自由填写</div>
+      </div>
     </div>
-    <datalist id="aiModelSuggestions"></datalist>
   </div>
   <div class="ai-actions">
     <button type="button" class="btn btn-secondary btn-sm" id="testAiBtn" data-i18n="settings.aiTestConnection">测试连接</button>
@@ -401,6 +577,7 @@
 <div class="toast" id="toast"></div>
 
 <script src="api-bridge.js"></script>
+<script src="hotkey-utils.js"></script>
 <script src="i18n.js"></script>
 <script src="page-theme.js"></script>
 <script>
@@ -427,8 +604,13 @@
     notesToTasks: 'You are an expert productivity assistant. Extract actionable tasks, priorities, and any implied dates from the provided note content. Respond in the requested language (Chinese if "zh"/Chinese, otherwise English).'
   };
 
-  let currentKey = '';
+  let savedKey = '';
+  let pendingKey = null;
   let recording = false;
+  let recordingBusy = false;
+  let recordingGeneration = 0;
+  let saving = false;
+  let forbiddenResetTimer = null;
   let toastTimer = null; // Bug-修复 4:Toast 连点竞态——统一句柄,新 Toast 触发时清理旧的
   let savedLanguageSetting = 'auto';
   let aiHasApiKey = false;
@@ -455,11 +637,23 @@
   const selectAiProvider = document.getElementById('aiProvider');
   const inputAiApiKey = document.getElementById('aiApiKey');
   const inputAiBaseUrl = document.getElementById('aiBaseUrl');
+  const modelPicker = document.getElementById('modelPicker');
   const inputAiModel = document.getElementById('aiModel');
-  const datalistAiModels = document.getElementById('aiModelSuggestions');
+  const btnToggleModels = document.getElementById('toggleModelsBtn');
+  const modelDropdown = document.getElementById('aiModelDropdown');
+  const inputAiModelSearch = document.getElementById('aiModelSearch');
+  const listAiModels = document.getElementById('aiModelList');
+  const emptyAiModels = document.getElementById('aiModelEmpty');
   const btnFetchModels = document.getElementById('fetchModelsBtn');
   const btnTestAi = document.getElementById('testAiBtn');
   const aiTestStatus = document.getElementById('aiTestStatus');
+
+  let aiAvailableModels = [];
+  let aiHasLiveModels = false;
+  let aiLiveModelsProvider = '';
+  let aiModelDropdownOpen = false;
+  let aiModelActiveIndex = -1;
+  let aiFilteredModels = [];
 
   const AI_PROVIDER_PRESETS = {
     openai: {
@@ -518,27 +712,145 @@
   const inputPromptBreakdown = document.getElementById('promptTaskBreakdown');
   const inputPromptNotes = document.getElementById('promptNotesToTasks');
 
-  // Bug-黑名单:禁止 Ctrl+单字母 防止劫持系统快捷键
-  const HOTKEY_BLACKLIST = {
-    'C': true, 'V': true, 'X': true, 'A': true, 'Z': true,
-    'S': true, 'P': true, 'F': true, 'D': true, 'W': true,
-    'N': true, 'B': true, 'G': true, 'H': true, 'R': true,
-    'Q': true, 'U': true, 'E': true, 'O': true, 'Y': true,
-    'L': true, 'K': true, 'J': true, 'I': true, 'M': true,
-    'T': true, 'COMMANDORCONTROL': true
-  };
+  const _hotkeyUtils = window.HotkeyUtils;
 
-  function populateModelSuggestions(models) {
-    datalistAiModels.innerHTML = '';
+  function normalizeModelList(models) {
+    const out = [];
     const seen = new Set();
     (Array.isArray(models) ? models : []).forEach((id) => {
       const val = typeof id === 'string' ? id.trim() : '';
       if (!val || seen.has(val)) return;
       seen.add(val);
-      const opt = document.createElement('option');
-      opt.value = val;
-      datalistAiModels.appendChild(opt);
+      out.push(val);
     });
+    return out;
+  }
+
+  function filterModelList(models, query) {
+    const list = Array.isArray(models) ? models : [];
+    const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
+    if (!q) return list.slice();
+    return list.filter((id) => id.toLowerCase().includes(q));
+  }
+
+  function setModelDropdownOpen(open, opts = {}) {
+    aiModelDropdownOpen = !!open;
+    modelDropdown.hidden = !aiModelDropdownOpen;
+    inputAiModel.setAttribute('aria-expanded', aiModelDropdownOpen ? 'true' : 'false');
+    btnToggleModels.setAttribute('aria-expanded', aiModelDropdownOpen ? 'true' : 'false');
+    if (aiModelDropdownOpen) {
+      if (opts.clearSearch !== false) {
+        inputAiModelSearch.value = '';
+      }
+      renderModelDropdown();
+      if (opts.focusSearch) {
+        setTimeout(() => {
+          if (aiModelDropdownOpen) inputAiModelSearch.focus();
+        }, 0);
+      }
+    } else {
+      aiModelActiveIndex = -1;
+      inputAiModel.removeAttribute('aria-activedescendant');
+      if (opts.focusInput) {
+        inputAiModel.focus();
+      }
+    }
+  }
+
+  function updateActiveModelOption(index, scrollIntoView = true) {
+    const items = listAiModels.querySelectorAll('.model-dropdown-item');
+    if (!items.length) {
+      aiModelActiveIndex = -1;
+      inputAiModel.removeAttribute('aria-activedescendant');
+      return;
+    }
+    const clamped = Math.max(0, Math.min(items.length - 1, index));
+    aiModelActiveIndex = clamped;
+    items.forEach((el, idx) => {
+      const active = idx === clamped;
+      el.classList.toggle('is-active', active);
+      if (active) {
+        inputAiModel.setAttribute('aria-activedescendant', el.id);
+        if (scrollIntoView && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ block: 'nearest' });
+        }
+      }
+    });
+  }
+
+  function selectModelOption(modelName) {
+    inputAiModel.value = modelName;
+    setModelDropdownOpen(false, { focusInput: true });
+    inputAiModel.dispatchEvent(new Event('input', { bubbles: true }));
+    inputAiModel.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function renderModelDropdown() {
+    const currentVal = inputAiModel.value.trim();
+    aiFilteredModels = filterModelList(aiAvailableModels, inputAiModelSearch.value);
+    listAiModels.innerHTML = '';
+
+    if (aiFilteredModels.length === 0) {
+      emptyAiModels.hidden = false;
+      aiModelActiveIndex = -1;
+      inputAiModel.removeAttribute('aria-activedescendant');
+      return;
+    }
+
+    emptyAiModels.hidden = true;
+    let selectedIndex = -1;
+    aiFilteredModels.forEach((val, idx) => {
+      const li = document.createElement('li');
+      li.id = `aiModelOpt_${idx}`;
+      li.className = 'model-dropdown-item';
+      li.setAttribute('role', 'option');
+      const isSelected = val === currentVal;
+      li.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      if (isSelected) {
+        li.classList.add('is-selected');
+        selectedIndex = idx;
+      }
+      li.textContent = val;
+      li.title = val;
+      li.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+      });
+      li.addEventListener('click', () => {
+        selectModelOption(val);
+      });
+      listAiModels.appendChild(li);
+    });
+
+    if (selectedIndex >= 0) {
+      updateActiveModelOption(selectedIndex, true);
+    } else {
+      aiModelActiveIndex = -1;
+      inputAiModel.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  function moveActiveModelOption(delta) {
+    if (!aiFilteredModels.length) return;
+    if (aiModelActiveIndex < 0) {
+      updateActiveModelOption(delta >= 0 ? 0 : aiFilteredModels.length - 1, true);
+      return;
+    }
+    const next = (aiModelActiveIndex + delta + aiFilteredModels.length) % aiFilteredModels.length;
+    updateActiveModelOption(next, true);
+  }
+
+  function populateModelSuggestions(models, opts = {}) {
+    aiAvailableModels = normalizeModelList(models);
+    if (opts.isLive) {
+      aiHasLiveModels = true;
+      aiLiveModelsProvider = opts.provider || selectAiProvider.value || 'openai';
+    } else {
+      aiHasLiveModels = false;
+      aiLiveModelsProvider = '';
+    }
+    if (aiModelDropdownOpen) {
+      renderModelDropdown();
+    }
   }
 
   function updateProviderDefaults(providerKey, opts = {}) {
@@ -547,6 +859,7 @@
     if (opts.resetValues) {
       inputAiBaseUrl.value = preset.baseUrl || '';
       inputAiModel.value = preset.defaultModel || '';
+      setModelDropdownOpen(false);
     }
     if (preset.baseUrl) {
       inputAiBaseUrl.placeholder = tr(
@@ -569,8 +882,9 @@
       `默认：${preset.defaultModel}（可选择或自由输入）`,
       `Default: ${preset.defaultModel} (pick or type)`
     );
-    if (!opts.preserveLiveModels || datalistAiModels.options.length === 0) {
-      populateModelSuggestions(preset.models);
+    const keepLive = opts.preserveLiveModels && aiHasLiveModels && aiLiveModelsProvider === key && aiAvailableModels.length > 0;
+    if (!keepLive && (!opts.preserveLiveModels || aiAvailableModels.length === 0 || (aiHasLiveModels && aiLiveModelsProvider !== key))) {
+      populateModelSuggestions(preset.models, { isLive: false });
     }
     updateApiKeyPlaceholder();
   }
@@ -753,6 +1067,19 @@
       'Note: JSON output schema for Task Breakdown and Notes to Tasks is auto-enforced by the backend; no need to specify JSON formatting in the prompt.'
     );
     btnFetchModels.textContent = tr('settings.aiFetchModels', null, '拉取模型', 'Fetch');
+    const toggleLabel = tr('settings.aiToggleModels', null, '展开/收起模型列表', 'Toggle model list');
+    btnToggleModels.setAttribute('aria-label', toggleLabel);
+    btnToggleModels.title = toggleLabel;
+    const searchLabel = tr('settings.aiSearchModels', null, '搜索过滤模型...', 'Filter models...');
+    inputAiModelSearch.placeholder = searchLabel;
+    inputAiModelSearch.setAttribute('aria-label', searchLabel);
+    listAiModels.setAttribute('aria-label', tr('settings.aiModelList', null, '模型列表', 'Model list'));
+    emptyAiModels.textContent = tr(
+      'settings.aiModelNoMatch',
+      null,
+      '无匹配模型，可直接在输入框中自由填写',
+      'No matching models; type any model name directly'
+    );
     const ollamaOpt = selectAiProvider.querySelector('option[value="ollama"]');
     if (ollamaOpt) ollamaOpt.textContent = tr('settings.aiProviderOllama', null, 'Ollama 本地', 'Ollama (Local)');
     const customOpt = selectAiProvider.querySelector('option[value="custom"]');
@@ -802,7 +1129,9 @@
     inputPromptWeekly.value = prompts.weeklyReport || DEFAULT_PROMPTS.weeklyReport;
     inputPromptBreakdown.value = prompts.taskBreakdown || DEFAULT_PROMPTS.taskBreakdown;
     inputPromptNotes.value = prompts.notesToTasks || DEFAULT_PROMPTS.notesToTasks;
-    updateProviderDefaults(selectAiProvider.value);
+    const nextProvider = selectAiProvider.value;
+    const providerChanged = aiLiveModelsProvider && aiLiveModelsProvider !== nextProvider;
+    updateProviderDefaults(nextProvider, { preserveLiveModels: !providerChanged });
   }
 
   function buildAiInput() {
@@ -824,8 +1153,10 @@
   async function loadCurrent() {
     try {
       const hkResult = await _api.hotkey.get();
-      currentKey = hkResult.hotkey || 'CommandOrControl+Shift+M';
-      keyText.textContent = formatKey(currentKey);
+      savedKey = (hkResult && hkResult.hotkey) || 'CommandOrControl+Shift+M';
+      if (!recording) {
+        keyText.textContent = formatKey(pendingKey || savedKey);
+      }
 
       const cfgResult = await _api.config.get();
       if (window.applyPageTheme) window.applyPageTheme(cfgResult && cfgResult.theme);
@@ -841,7 +1172,10 @@
   }
 
   function formatKey(raw) {
-    return raw.replace('CommandOrControl', 'Ctrl').split('+').filter(Boolean).join(' + ');
+    if (_hotkeyUtils && typeof _hotkeyUtils.formatHotkeyDisplay === 'function') {
+      return _hotkeyUtils.formatHotkeyDisplay(raw);
+    }
+    return String(raw || '').replace('CommandOrControl', 'Ctrl').split('+').filter(Boolean).join(' + ');
   }
 
   // Bug-修复 4:Toast 连点竞态。每次触发先 clear 旧定时器再赋新的,
@@ -876,13 +1210,66 @@
     });
   }
 
-  // 快捷键录制
-  keyDisplay.addEventListener('click', () => {
-    if (recording) return;
-    recording = true;
+  // 快捷键录制（录入期暂停旧全局热键，取消/失焦/关闭/录入完成自动恢复）
+  async function startRecording() {
+    if (recording || recordingBusy || saving) return;
+    recordingBusy = true;
+    const generation = ++recordingGeneration;
     keyDisplay.classList.add('recording');
     keyText.textContent = '...';
     updateDynamicTexts();
+    try {
+      // Shield first: only enter recording state after the old OS hotkey is paused,
+      // otherwise a fast press of the old combination can still trigger it.
+      if (_api && _api.hotkey && typeof _api.hotkey.pause === 'function') {
+        await _api.hotkey.pause();
+      }
+      if (generation !== recordingGeneration || !document.hasFocus()) {
+        if (_api && _api.hotkey && typeof _api.hotkey.resume === 'function') {
+          await _api.hotkey.resume();
+        }
+        keyDisplay.classList.remove('recording');
+        keyText.textContent = formatKey(pendingKey || savedKey);
+        updateDynamicTexts();
+        return;
+      }
+      recording = true;
+    } catch (e) {
+      console.warn('Failed to pause hotkey for recording:', e);
+      keyDisplay.classList.remove('recording');
+      keyText.textContent = formatKey(pendingKey || savedKey);
+      updateDynamicTexts();
+      showToast(tr('settings.hotkeyFailed', { error: e && e.message ? e.message : String(e) }, '快捷键暂停失败，请重试', 'Failed to pause hotkey; please retry'), true);
+    } finally {
+      recordingBusy = false;
+    }
+  }
+
+  async function stopRecording(options) {
+    const opts = Object.assign({ resume: true, restoreDisplay: true }, options || {});
+    if (forbiddenResetTimer) {
+      clearTimeout(forbiddenResetTimer);
+      forbiddenResetTimer = null;
+    }
+    recordingGeneration++;
+    const wasRecording = recording;
+    recording = false;
+    keyDisplay.classList.remove('recording');
+    if (opts.restoreDisplay) {
+      keyText.textContent = formatKey(pendingKey || savedKey);
+    }
+    updateDynamicTexts();
+    if (wasRecording && opts.resume && _api && _api.hotkey && typeof _api.hotkey.resume === 'function') {
+      try {
+        await _api.hotkey.resume();
+      } catch (e) {
+        console.warn('Failed to resume hotkey after recording:', e);
+      }
+    }
+  }
+
+  keyDisplay.addEventListener('click', () => {
+    startRecording();
   });
 
   document.addEventListener('keydown', (e) => {
@@ -890,72 +1277,130 @@
     e.preventDefault();
     e.stopPropagation();
 
-    // Bug-修复 3:Esc 直接退出录制,恢复原快捷键显示,避免"绑架式交互"
-    if (e.key === 'Escape') {
-      keyText.textContent = formatKey(currentKey);
-      stopRecording();
+    const result = _hotkeyUtils && typeof _hotkeyUtils.eventToCanonicalKey === 'function'
+      ? _hotkeyUtils.eventToCanonicalKey(e)
+      : { action: e.key === 'Escape' ? 'cancel' : 'invalid' };
+
+    if (result.action === 'ignore') return;
+
+    // Bug-修复 3:Esc 直接退出录制,恢复原快捷键显示与热键注册,避免"绑架式交互"
+    if (result.action === 'cancel') {
+      stopRecording({ resume: true, restoreDisplay: true });
       return;
     }
 
-    const parts = [];
-    if (e.ctrlKey || e.metaKey) parts.push('CommandOrControl');
-    if (e.shiftKey) parts.push('Shift');
-    if (e.altKey) parts.push('Alt');
-
-    let mainKey = '';
-    // Bug-修复 2:扩大正则,支持标点/方括号/反斜杠/分号/逗号/点/斜杠等常用符号
-    if (/^[a-zA-Z0-9`\-=\[\]\\;',./]$/.test(e.key)) {
-      mainKey = e.key.toUpperCase();
-    } else {
-      const specialMap = {
-        'F1':'F1','F2':'F2','F3':'F3','F4':'F4','F5':'F5','F6':'F6',
-        'F7':'F7','F8':'F8','F9':'F9','F10':'F10','F11':'F11','F12':'F12',
-        ' ' :'Space', 'Enter':'Enter', 'Tab':'Tab'
-      };
-      if (specialMap[e.key]) mainKey = specialMap[e.key];
-    }
-
-    // Bug-修复 1:必须同时满足"有修饰键" AND "有主键"才算合法。
-    // 旧逻辑只判 parts.length >= 2,会让 Ctrl+Shift(纯修饰键)误判为合法,
-    // globalShortcut 不接受无主键组合,后端注册直接失败。
-    if (parts.length > 0 && mainKey) {
-      parts.push(mainKey);
-
-      const hasCtrlOnly = parts.includes('CommandOrControl') && parts.length === 2;
-      if (hasCtrlOnly && HOTKEY_BLACKLIST[mainKey]) {
-        keyText.textContent = tr(
-          'settings.hotkeyForbidden',
-          { key: mainKey },
-          `⚠️ 禁止使用 Ctrl+${mainKey}`,
-          `⚠️ Ctrl+${mainKey} is reserved`
-        );
-        // Bug-细节:守卫 recording,避免取消录制后这条 setTimeout 还在覆盖原显示
-        setTimeout(() => { if (recording) keyText.textContent = '...'; }, 1500);
-        return;
-      }
-
-      currentKey = parts.join('+');
-      keyText.textContent = formatKey(currentKey);
-      stopRecording();
-    } else {
+    if (result.action === 'forbidden') {
       keyText.textContent = tr(
-        'settings.hotkeyNeedModifier',
-        null,
-        '需要修饰键 + 字母/数字/符号',
-        'Need modifier + letter/digit/symbol'
+        'settings.hotkeyForbidden',
+        { key: result.key },
+        `⚠️ 禁止使用 Ctrl+${result.key}`,
+        `⚠️ Ctrl+${result.key} is reserved`
       );
+      if (forbiddenResetTimer) clearTimeout(forbiddenResetTimer);
+      forbiddenResetTimer = setTimeout(() => {
+        forbiddenResetTimer = null;
+        if (recording) keyText.textContent = '...';
+      }, 1500);
+      return;
     }
+
+    if (result.action === 'capture') {
+      pendingKey = result.canonical;
+      keyText.textContent = result.display || formatKey(pendingKey);
+      stopRecording({ resume: true, restoreDisplay: false });
+      return;
+    }
+
+    keyText.textContent = tr(
+      'settings.hotkeyNeedModifier',
+      null,
+      '需要修饰键 + 字母/数字/符号',
+      'Need modifier + letter/digit/symbol'
+    );
   });
 
-  function stopRecording() {
-    recording = false;
-    keyDisplay.classList.remove('recording');
-    updateDynamicTexts();
-  }
+  // 失焦/隐藏/卸载时兜底退出录制并恢复旧热键，避免出现录入结束但无热键窗口
+  window.addEventListener('blur', () => {
+    if (recording || recordingBusy) stopRecording({ resume: true, restoreDisplay: true });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && recording) stopRecording({ resume: true, restoreDisplay: true });
+  });
+  window.addEventListener('pagehide', () => {
+    if (recording) stopRecording({ resume: true, restoreDisplay: true });
+  });
+  window.addEventListener('beforeunload', () => {
+    if (recording) stopRecording({ resume: true, restoreDisplay: true });
+  });
 
   // AI 服务商切换联动默认值与推荐模型
   selectAiProvider.addEventListener('change', () => {
     updateProviderDefaults(selectAiProvider.value, { resetValues: true });
+  });
+
+  // 模型下拉列表展开/收起
+  btnToggleModels.addEventListener('click', () => {
+    if (aiModelDropdownOpen) {
+      setModelDropdownOpen(false, { focusInput: true });
+    } else {
+      setModelDropdownOpen(true, { clearSearch: true, focusSearch: true });
+    }
+  });
+
+  inputAiModel.addEventListener('keydown', (e) => {
+    if (recording) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!aiModelDropdownOpen) {
+        setModelDropdownOpen(true, { clearSearch: true, focusSearch: true });
+      } else {
+        moveActiveModelOption(1);
+      }
+    } else if (e.key === 'ArrowUp' && aiModelDropdownOpen) {
+      e.preventDefault();
+      moveActiveModelOption(-1);
+    } else if (e.key === 'Enter' && aiModelDropdownOpen && aiModelActiveIndex >= 0 && aiFilteredModels[aiModelActiveIndex]) {
+      e.preventDefault();
+      selectModelOption(aiFilteredModels[aiModelActiveIndex]);
+    } else if (e.key === 'Escape' && aiModelDropdownOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      setModelDropdownOpen(false);
+    }
+  });
+
+  inputAiModelSearch.addEventListener('input', () => {
+    renderModelDropdown();
+  });
+
+  inputAiModelSearch.addEventListener('keydown', (e) => {
+    if (recording) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      moveActiveModelOption(1);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      moveActiveModelOption(-1);
+    } else if (e.key === 'Enter') {
+      if (aiModelActiveIndex >= 0 && aiFilteredModels[aiModelActiveIndex]) {
+        e.preventDefault();
+        selectModelOption(aiFilteredModels[aiModelActiveIndex]);
+      } else if (aiFilteredModels.length === 1) {
+        e.preventDefault();
+        selectModelOption(aiFilteredModels[0]);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setModelDropdownOpen(false, { focusInput: true });
+    }
+  });
+
+  document.addEventListener('mousedown', (e) => {
+    if (!aiModelDropdownOpen) return;
+    if (!modelPicker.contains(e.target)) {
+      setModelDropdownOpen(false);
+    }
   });
 
   // AI 拉取线上模型列表
@@ -964,26 +1409,30 @@
       showToast(tr('settings.aiFetchUnavailable', null, '当前版本暂不支持在线拉取模型', 'Fetching models is not available'), true);
       return;
     }
+    const fetchProvider = selectAiProvider.value;
     btnFetchModels.disabled = true;
     aiTestStatus.className = 'ai-test-status';
     aiTestStatus.textContent = tr('settings.aiFetchingModels', null, '正在拉取模型列表...', 'Fetching models...');
     try {
       const models = await _api.ai.listModels(buildAiInput());
-      const list = Array.isArray(models) ? models.filter(Boolean) : [];
+      if (selectAiProvider.value !== fetchProvider) return;
+      const list = normalizeModelList(models);
       if (list.length > 0) {
-        populateModelSuggestions(list);
+        populateModelSuggestions(list, { isLive: true, provider: fetchProvider });
+        setModelDropdownOpen(true, { clearSearch: true, focusSearch: true });
         aiTestStatus.className = 'ai-test-status ok';
         const okMsg = tr('settings.aiFetchSuccess', { count: list.length }, `已拉取 ${list.length} 个模型`, `Fetched ${list.length} models`);
         aiTestStatus.textContent = okMsg;
         showToast(okMsg);
       } else {
-        updateProviderDefaults(selectAiProvider.value);
+        updateProviderDefaults(fetchProvider, { preserveLiveModels: true });
         aiTestStatus.className = 'ai-test-status';
-        const emptyMsg = tr('settings.aiFetchEmpty', null, '未返回可用模型，已保留默认推荐', 'No models returned, keeping defaults');
+        const emptyMsg = tr('settings.aiFetchEmpty', null, '未返回可用模型，已保留当前值与推荐列表', 'No models returned; keeping current value and list');
         aiTestStatus.textContent = emptyMsg;
         showToast(emptyMsg);
       }
     } catch (e) {
+      if (selectAiProvider.value !== fetchProvider) return;
       renderAiErrorStatus('settings.aiFetchFailed', '拉取失败', 'Fetch failed', e);
     } finally {
       btnFetchModels.disabled = false;
@@ -1020,7 +1469,10 @@
   });
 
   // 保存与取消
-  document.getElementById('saveBtn').addEventListener('click', async () => {
+  const saveBtn = document.getElementById('saveBtn');
+  saveBtn.addEventListener('click', async () => {
+    if (saving || recordingBusy) return;
+
     const days = parseInt(inputTaskDays.value, 10);
     const weeks = parseInt(inputReportWeeks.value, 10);
 
@@ -1063,13 +1515,32 @@
       if (!ok) return;
     }
 
+    const shouldUpdateHotkey = !!(pendingKey && pendingKey !== savedKey);
+    if (recording) {
+      await stopRecording({ resume: !shouldUpdateHotkey, restoreDisplay: true });
+    }
+
+    saving = true;
+    saveBtn.disabled = true;
     try {
-      const hkRes = await _api.hotkey.set(currentKey);
-      // Bug-快捷键注册失败静默吞噬修复:后端返回 {ok:false, error} 时不抛异常,必须手动检查
-      if (hkRes && hkRes.ok === false) {
-        const err = hkRes.error || tr('settings.hotkeyInvalid', null, '快捷键无效', 'Invalid hotkey');
-        showToast(tr('settings.hotkeyFailed', { error: err }, `快捷键设置失败：${err}`, `Failed to set hotkey: ${err}`), true);
-        return;
+      if (shouldUpdateHotkey) {
+        const hkRes = await _api.hotkey.set(pendingKey);
+        // Bug-快捷键注册失败静默吞噬修复:后端返回 {ok:false, error} 时不抛异常,必须手动检查
+        if (hkRes && hkRes.ok === false) {
+          const err = hkRes.error || tr('settings.hotkeyInvalid', null, '快捷键无效', 'Invalid hotkey');
+          pendingKey = null;
+          keyText.textContent = formatKey(savedKey);
+          if (_api && _api.hotkey && typeof _api.hotkey.resume === 'function') {
+            await _api.hotkey.resume().catch(console.warn);
+          }
+          showToast(tr('settings.hotkeyFailed', { error: err }, `快捷键设置失败：${err}`, `Failed to set hotkey: ${err}`), true);
+          return;
+        }
+        savedKey = (hkRes && hkRes.hotkey) || pendingKey;
+        pendingKey = null;
+        keyText.textContent = formatKey(savedKey);
+      } else {
+        pendingKey = null;
       }
 
       const nextLanguage = selectLanguage.value || 'auto';
@@ -1095,14 +1566,25 @@
       prevWeeks = weeks;
       setTimeout(() => dismissSettingsWindow(), 800);
     } catch (e) {
+      if (shouldUpdateHotkey && _api && _api.hotkey && typeof _api.hotkey.resume === 'function') {
+        await _api.hotkey.resume().catch(console.warn);
+      }
       const errMsg = e && e.message ? e.message : String(e);
       showToast(tr('settings.saveFailed', { error: errMsg }, `保存设置失败：${errMsg}`, `Failed to save settings: ${errMsg}`), true);
+    } finally {
+      saving = false;
+      saveBtn.disabled = false;
     }
   });
 
   async function dismissSettingsWindow() {
     try {
+      if (recording || recordingBusy) {
+        await stopRecording({ resume: true, restoreDisplay: true });
+      }
+      pendingKey = null;
       await loadCurrent();
+      setModelDropdownOpen(false);
       aiTestStatus.className = 'ai-test-status';
       aiTestStatus.textContent = '';
       if (_api && _api.window && _api.window.hide) {
@@ -1116,6 +1598,10 @@
   }
 
   document.getElementById('cancelBtn').addEventListener('click', async () => {
+    if (recording || recordingBusy) {
+      await stopRecording({ resume: true, restoreDisplay: true });
+    }
+    pendingKey = null;
     await loadCurrent();
     selectLanguage.value = savedLanguageSetting;
     applyLanguageSetting(savedLanguageSetting);

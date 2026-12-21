@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use chrono::{Local, NaiveDate};
@@ -787,62 +787,346 @@ pub fn widget_get_pinned(_app: AppHandle) -> bool {
     state.get("isPinned").and_then(|b| b.as_bool()).unwrap_or(true)
 }
 
-pub fn register_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
-    let norm_key = if key.contains("Ctrl+") && !key.contains("CommandOrControl+") {
-        key.replace("Ctrl+", "CommandOrControl+")
-    } else {
-        key.to_string()
-    };
+const HOTKEY_TRIGGER_COOLDOWN: std::time::Duration = std::time::Duration::from_millis(250);
 
-    let old_key = get_saved_hotkey();
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
+struct HotkeyRuntimeState {
+    /// Canonical string of the currently OS-registered shortcut, if any.
+    registered_key: Option<String>,
+    /// True while settings window is actively recording a new hotkey.
+    paused: bool,
+    /// Key to restore when exiting recording mode without saving a new key.
+    paused_restore_key: Option<String>,
+    /// Timestamp of the last accepted Pressed event for debounce.
+    last_trigger_at: Option<std::time::Instant>,
+}
 
-    let app_handle = app.clone();
-    if let Err(e) = gs.on_shortcut(norm_key.as_str(), move |_app, _shortcut, event| {
-        if event.state == ShortcutState::Pressed {
-            let _ = widget_toggle(app_handle.clone());
+impl HotkeyRuntimeState {
+    const fn new() -> Self {
+        Self {
+            registered_key: None,
+            paused: false,
+            paused_restore_key: None,
+            last_trigger_at: None,
         }
-    }) {
-        // Rollback to old key
-        if old_key != norm_key {
-            let old_norm = if old_key.contains("Ctrl+") && !old_key.contains("CommandOrControl+") {
-                old_key.replace("Ctrl+", "CommandOrControl+")
-            } else {
-                old_key.clone()
-            };
-            let app_handle2 = app.clone();
-            let _ = gs.on_shortcut(old_norm.as_str(), move |_app, _shortcut, event| {
-                if event.state == ShortcutState::Pressed {
-                    let _ = widget_toggle(app_handle2.clone());
-                }
-            });
-        }
-        return Err(format!("快捷键注册失败: {}", e));
     }
 
+    fn begin_pause(&mut self, fallback_key: String) -> Option<String> {
+        if self.paused {
+            return None;
+        }
+        let active = self.registered_key.clone();
+        self.paused = true;
+        self.paused_restore_key = active.clone().or(Some(fallback_key));
+        active
+    }
+
+    fn take_resume_target(&mut self, fallback_key: String) -> Option<String> {
+        if !self.paused && self.registered_key.is_some() {
+            return None;
+        }
+        self.paused = false;
+        self.paused_restore_key.take().or(Some(fallback_key))
+    }
+
+    fn mark_registered(&mut self, key: String) {
+        self.registered_key = Some(key);
+        self.paused = false;
+        self.paused_restore_key = None;
+    }
+
+    fn mark_unregistered(&mut self) {
+        self.registered_key = None;
+    }
+}
+
+static HOTKEY_RUNTIME_LOCK: std::sync::Mutex<HotkeyRuntimeState> =
+    std::sync::Mutex::new(HotkeyRuntimeState::new());
+
+fn should_trigger_hotkey(
+    last: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+    cooldown: std::time::Duration,
+) -> bool {
+    if let Some(prev) = *last {
+        if now.duration_since(prev) < cooldown {
+            return false;
+        }
+    }
+    *last = Some(now);
+    true
+}
+
+fn try_acquire_hotkey_trigger(cooldown: std::time::Duration) -> bool {
+    let mut state = match HOTKEY_RUNTIME_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if state.paused {
+        return false;
+    }
+    should_trigger_hotkey(&mut state.last_trigger_at, std::time::Instant::now(), cooldown)
+}
+
+fn normalize_hotkey_key(key: &str) -> String {
+    key.split('+')
+        .map(|part| {
+            let trimmed = part.trim();
+            if trimmed.eq_ignore_ascii_case("ctrl") {
+                "CommandOrControl"
+            } else {
+                trimmed
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn is_reserved_hotkey(key: &str) -> bool {
+    const RESERVED: [&str; 5] = [
+        "alt+f4",
+        "commandorcontrol+alt+delete",
+        "printscreen",
+        "control+alt+delete",
+        "ctrl+alt+delete",
+    ];
+    let k_clean = key.replace(' ', "").to_lowercase();
+    RESERVED.iter().any(|r| k_clean.contains(r))
+}
+
+fn validate_and_parse_hotkey(key: &str) -> Result<(String, Shortcut), String> {
+    use std::str::FromStr;
+
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return Err("快捷键不能为空".to_string());
+    }
+    if is_reserved_hotkey(trimmed) {
+        return Err(format!("快捷键 \"{}\" 为系统保留，不可设置", trimmed));
+    }
+
+    let norm_key = normalize_hotkey_key(trimmed);
+    let shortcut = Shortcut::from_str(&norm_key)
+        .map_err(|e| format!("快捷键格式无效 \"{}\": {}", trimmed, e))?;
+    if shortcut.mods.is_empty() {
+        return Err("快捷键需要修饰键 + 字母/数字/符号".to_string());
+    }
+    Ok((norm_key, shortcut))
+}
+
+fn register_shortcut_with_async_handler(
+    app: &AppHandle,
+    shortcut: Shortcut,
+) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let app_handle = app.clone();
+    gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
+        if event.state != ShortcutState::Pressed {
+            return;
+        }
+        if !try_acquire_hotkey_trigger(HOTKEY_TRIGGER_COOLDOWN) {
+            return;
+        }
+        // Dispatch off the hotkey callback / WM_HOTKEY path to avoid re-entrant window deadlocks.
+        let app_for_task = app_handle.clone();
+        tauri::async_runtime::spawn(async move {
+            let app_for_main = app_for_task.clone();
+            let _ = app_for_task.run_on_main_thread(move || {
+                let _ = widget_toggle(app_for_main);
+            });
+        });
+    })
+    .map_err(|e| format!("快捷键注册失败: {}", e))
+}
+
+fn unregister_single_if_present(app: &AppHandle, key: &str) {
+    if let Ok((_, shortcut)) = validate_and_parse_hotkey(key) {
+        let gs = app.global_shortcut();
+        if gs.is_registered(shortcut) {
+            if let Err(e) = gs.unregister(shortcut) {
+                log::warn!("[hotkey] unregister failed for {}: {}", key, e);
+            }
+        }
+    }
+}
+
+fn write_hotkey_pref_atomic(path: &std::path::Path, key: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("创建配置目录失败: {}", e))?;
+    }
+    let payload = serde_json::to_string(&json!({ "hotkey": key }))
+        .map_err(|e| format!("序列化快捷键配置失败: {}", e))?;
+    let tmp_path = path.with_extension("json.tmp");
+    std::fs::write(&tmp_path, payload.as_bytes())
+        .map_err(|e| format!("写入快捷键配置失败: {}", e))?;
+    if let Err(rename_err) = std::fs::rename(&tmp_path, path) {
+        // Fallback for Windows targets where rename over an existing file can fail.
+        if let Err(write_err) = std::fs::write(path, payload.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("保存快捷键配置失败: {} ({})", write_err, rename_err));
+        }
+        let _ = std::fs::remove_file(&tmp_path);
+    }
     Ok(())
+}
+
+pub fn register_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
+    // 1. Validate & parse BEFORE touching any currently registered shortcut.
+    let (norm_key, new_shortcut) = validate_and_parse_hotkey(key)?;
+
+    let prev_registered = {
+        let state = match HOTKEY_RUNTIME_LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.registered_key.clone()
+    };
+
+    // Already active? Just clear paused state idempotently.
+    if prev_registered.as_deref() == Some(norm_key.as_str())
+        && app.global_shortcut().is_registered(new_shortcut)
+    {
+        if let Ok(mut state) = HOTKEY_RUNTIME_LOCK.lock() {
+            state.mark_registered(norm_key);
+        }
+        return Ok(());
+    }
+
+    // 2. Unregister only the previously registered key (avoid unregister_all(), which in
+    //    tauri-plugin-global-shortcut 2.4.1 holds the shortcuts mutex across run_main_thread!).
+    if let Some(ref prev_key) = prev_registered {
+        unregister_single_if_present(app, prev_key);
+    }
+
+    // 3. Register new shortcut; rollback previous key if registration fails.
+    if let Err(err) = register_shortcut_with_async_handler(app, new_shortcut) {
+        let mut restored_key = None;
+        if let Some(ref prev_key) = prev_registered {
+            if let Ok((prev_norm, prev_shortcut)) = validate_and_parse_hotkey(prev_key) {
+                if register_shortcut_with_async_handler(app, prev_shortcut).is_ok() {
+                    restored_key = Some(prev_norm);
+                }
+            }
+        }
+        if let Ok(mut state) = HOTKEY_RUNTIME_LOCK.lock() {
+            match restored_key {
+                Some(k) => state.mark_registered(k),
+                None => state.mark_unregistered(),
+            }
+        }
+        return Err(err);
+    }
+
+    if let Ok(mut state) = HOTKEY_RUNTIME_LOCK.lock() {
+        state.mark_registered(norm_key);
+    }
+    Ok(())
+}
+
+pub fn resume_hotkey_if_paused(app: &AppHandle) {
+    let target = {
+        let mut state = match HOTKEY_RUNTIME_LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !state.paused {
+            return;
+        }
+        state.take_resume_target(get_saved_hotkey())
+    };
+    if let Some(key) = target {
+        if let Err(e) = register_hotkey(app, &key) {
+            log::warn!("[hotkey] resume failed for {}: {}", key, e);
+        }
+    }
 }
 
 // ==================== Hotkey ====================
 #[tauri::command]
-pub fn hotkey_set(app: AppHandle, key: String) -> Value {
-    let reserved = ["Alt+F4", "CommandOrControl+Alt+Delete", "PrintScreen", "Control+Alt+Delete", "Ctrl+Alt+Delete"];
-    let k_clean = key.replace(' ', "").to_lowercase();
-    for r in &reserved {
-        if k_clean.contains(&r.to_lowercase()) {
-            return json!({ "ok": false, "error": format!("快捷键 \"{}\" 为系统保留，不可设置", key) });
+pub fn hotkey_pause(app: AppHandle) -> Value {
+    let fallback = get_saved_hotkey();
+    let active_to_unregister = {
+        let mut state = match HOTKEY_RUNTIME_LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.begin_pause(fallback)
+    };
+
+    if let Some(active_key) = active_to_unregister {
+        unregister_single_if_present(&app, &active_key);
+        if let Ok(mut state) = HOTKEY_RUNTIME_LOCK.lock() {
+            state.mark_unregistered();
         }
     }
 
-    if let Err(e) = register_hotkey(&app, &key) {
+    json!({ "ok": true, "paused": true })
+}
+
+#[tauri::command]
+pub fn hotkey_resume(app: AppHandle) -> Value {
+    let fallback = get_saved_hotkey();
+    let target = {
+        let mut state = match HOTKEY_RUNTIME_LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.take_resume_target(fallback)
+    };
+
+    match target {
+        Some(key) => match register_hotkey(&app, &key) {
+            Ok(()) => json!({ "ok": true, "paused": false, "hotkey": key }),
+            Err(e) => json!({ "ok": false, "paused": false, "error": e }),
+        },
+        None => {
+            let current = HOTKEY_RUNTIME_LOCK
+                .lock()
+                .ok()
+                .and_then(|s| s.registered_key.clone())
+                .unwrap_or_else(get_saved_hotkey);
+            json!({ "ok": true, "paused": false, "hotkey": current })
+        }
+    }
+}
+
+#[tauri::command]
+pub fn hotkey_set(app: AppHandle, key: String) -> Value {
+    // Validate & parse first so invalid input never disturbs the active hotkey or saved pref.
+    let (norm_key, _shortcut) = match validate_and_parse_hotkey(&key) {
+        Ok(parsed) => parsed,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+
+    let old_saved = get_saved_hotkey();
+    let was_paused_restore = {
+        let state = match HOTKEY_RUNTIME_LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.paused_restore_key.clone()
+    };
+    let rollback_key = was_paused_restore.unwrap_or(old_saved);
+
+    if let Err(e) = register_hotkey(&app, &norm_key) {
+        // If we were paused before saving and register_hotkey had no previous active key,
+        // ensure the previously saved key is restored.
+        if rollback_key != norm_key {
+            let _ = register_hotkey(&app, &rollback_key);
+        }
         return json!({ "ok": false, "error": e });
     }
 
     let p = get_hotkey_pref_file();
-    let _ = std::fs::write(&p, serde_json::to_string(&json!({ "hotkey": key })).unwrap_or_default());
+    if let Err(e) = write_hotkey_pref_atomic(&p, &norm_key) {
+        // Rollback OS registration so runtime state stays consistent with persisted pref.
+        if rollback_key != norm_key {
+            let _ = register_hotkey(&app, &rollback_key);
+        }
+        return json!({ "ok": false, "error": e });
+    }
 
-    json!({ "ok": true, "hotkey": key })
+    json!({ "ok": true, "hotkey": norm_key })
 }
 
 #[tauri::command]
@@ -1285,16 +1569,78 @@ pub async fn ai_notes_to_tasks(
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        is_reserved_hotkey, normalize_hotkey_key, should_trigger_hotkey, validate_and_parse_hotkey,
+        HotkeyRuntimeState,
+    };
     use std::str::FromStr;
+    use std::time::{Duration, Instant};
     use tauri_plugin_global_shortcut::Shortcut;
 
     #[test]
     fn test_shortcuts() {
-        let s1 = Shortcut::from_str("CommandOrControl+Shift+M");
-        let s2 = Shortcut::from_str("Ctrl+Shift+M");
-        let s3 = Shortcut::from_str("Alt+M");
-        println!("s1 CommandOrControl+Shift+M: {:?}", s1);
-        println!("s2 Ctrl+Shift+M: {:?}", s2);
-        println!("s3 Alt+M: {:?}", s3);
+        assert!(Shortcut::from_str("CommandOrControl+Shift+M").is_ok());
+        assert!(Shortcut::from_str("Ctrl+Shift+M").is_ok());
+        assert!(Shortcut::from_str("Alt+M").is_ok());
+        assert!(Shortcut::from_str("CommandOrControl+Shift+Digit1").is_ok());
+        assert!(Shortcut::from_str("CommandOrControl+Shift+BracketLeft").is_ok());
+        assert!(Shortcut::from_str("CommandOrControl+Shift+Equal").is_ok());
+        assert!(Shortcut::from_str("CommandOrControl+Shift+Space").is_ok());
+
+        // Shifted symbols are rejected by global-hotkey parser; frontend must send e.code names.
+        assert!(Shortcut::from_str("CommandOrControl+Shift+!").is_err());
+        assert!(Shortcut::from_str("CommandOrControl+Shift++").is_err());
+        assert!(Shortcut::from_str("CommandOrControl+Shift+{").is_err());
+    }
+
+    #[test]
+    fn test_normalize_and_validate_hotkey() {
+        assert_eq!(normalize_hotkey_key("Ctrl+Shift+M"), "CommandOrControl+Shift+M");
+        assert_eq!(normalize_hotkey_key("ctrl + Alt + KeyK"), "CommandOrControl+Alt+KeyK");
+        assert_eq!(
+            normalize_hotkey_key("CommandOrControl+Shift+BracketLeft"),
+            "CommandOrControl+Shift+BracketLeft"
+        );
+
+        let (norm, parsed) = validate_and_parse_hotkey("ctrl+Shift+Digit1").expect("valid hotkey");
+        assert_eq!(norm, "CommandOrControl+Shift+Digit1");
+        assert!(!parsed.mods.is_empty());
+
+        assert!(validate_and_parse_hotkey("").is_err());
+        assert!(validate_and_parse_hotkey("KeyM").is_err(), "modifier required");
+        assert!(validate_and_parse_hotkey("CommandOrControl+Shift").is_err(), "main key required");
+        assert!(validate_and_parse_hotkey("Alt+F4").is_err(), "reserved hotkey rejected");
+        assert!(is_reserved_hotkey("Ctrl + Alt + Delete"));
+        assert!(!is_reserved_hotkey("CommandOrControl+Shift+KeyM"));
+    }
+
+    #[test]
+    fn test_hotkey_state_machine_and_cooldown() {
+        let mut state = HotkeyRuntimeState::new();
+        state.mark_registered("CommandOrControl+Shift+KeyM".to_string());
+
+        // First pause captures active key; second pause is idempotent.
+        assert_eq!(
+            state.begin_pause("CommandOrControl+Shift+M".to_string()),
+            Some("CommandOrControl+Shift+KeyM".to_string())
+        );
+        state.mark_unregistered();
+        assert_eq!(state.begin_pause("CommandOrControl+Shift+M".to_string()), None);
+
+        // Resume restores captured key and second resume is idempotent.
+        assert_eq!(
+            state.take_resume_target("CommandOrControl+Shift+M".to_string()),
+            Some("CommandOrControl+Shift+KeyM".to_string())
+        );
+        state.mark_registered("CommandOrControl+Shift+KeyM".to_string());
+        assert_eq!(state.take_resume_target("CommandOrControl+Shift+M".to_string()), None);
+
+        // Cooldown suppresses rapid repeat presses within window.
+        let mut last = None;
+        let t0 = Instant::now();
+        let cooldown = Duration::from_millis(250);
+        assert!(should_trigger_hotkey(&mut last, t0, cooldown));
+        assert!(!should_trigger_hotkey(&mut last, t0 + Duration::from_millis(100), cooldown));
+        assert!(should_trigger_hotkey(&mut last, t0 + Duration::from_millis(250), cooldown));
     }
 }
