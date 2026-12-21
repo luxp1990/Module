@@ -95,6 +95,8 @@
     hotkey: {
       set: (key) => invoke('hotkey_set', { key }),
       get: () => invoke('hotkey_get'),
+      pause: () => invoke('hotkey_pause'),
+      resume: () => invoke('hotkey_resume'),
     },
     reminder: {
       getPayload: (opts) => invoke('reminder_get_payload', { opts: opts || {} }),
