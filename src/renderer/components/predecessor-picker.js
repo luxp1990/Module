@@ -237,7 +237,58 @@
     return { ids: result };
   }
 
-  /** 计算一组前置任务中最晚的截止日期（YYYY-MM-DD） */
+  function isValidDateStr(v) {
+    return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  }
+
+  function predecessorSetKey(ids) {
+    if (!Array.isArray(ids) || ids.length === 0) return '';
+    return [...new Set(ids)].sort().join('\0');
+  }
+
+  /** 有效截止：自身 + 活跃子孙最大值，否则继承最近祖先 */
+  function getEffectiveDeadline(taskOrId, tasks) {
+    const list = tasks || getTasks();
+    if (!taskOrId || !Array.isArray(list) || list.length === 0) return null;
+    const byId = new Map();
+    const childrenByParent = new Map();
+    for (const t of list) {
+      if (!t || !t.id) continue;
+      byId.set(t.id, t);
+      if (t.parentId) {
+        if (!childrenByParent.has(t.parentId)) childrenByParent.set(t.parentId, []);
+        childrenByParent.get(t.parentId).push(t);
+      }
+    }
+    const root = typeof taskOrId === 'string' ? byId.get(taskOrId) : taskOrId;
+    if (!root || !root.id) return null;
+    let max = isValidDateStr(root.deadline) ? root.deadline : null;
+    const visited = new Set([root.id]);
+    const stack = [...(childrenByParent.get(root.id) || [])];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (!cur || !cur.id || visited.has(cur.id)) continue;
+      visited.add(cur.id);
+      if (!cur.completed && isValidDateStr(cur.deadline)) {
+        if (!max || cur.deadline > max) max = cur.deadline;
+      }
+      const kids = childrenByParent.get(cur.id);
+      if (kids) for (const k of kids) stack.push(k);
+    }
+    if (max) return max;
+    const seenAnc = new Set([root.id]);
+    let parentId = root.parentId;
+    while (parentId && !seenAnc.has(parentId)) {
+      seenAnc.add(parentId);
+      const parent = byId.get(parentId);
+      if (!parent) break;
+      if (isValidDateStr(parent.deadline)) return parent.deadline;
+      parentId = parent.parentId;
+    }
+    return null;
+  }
+
+  /** 计算一组前置任务中最晚的有效截止日期（YYYY-MM-DD） */
   function getMaxDeadline(ids, tasks) {
     const list = tasks || getTasks();
     if (!Array.isArray(ids) || ids.length === 0) return null;
@@ -245,10 +296,8 @@
     let max = null;
     for (const t of list) {
       if (!idSet.has(t.id)) continue;
-      const dl = t.deadline;
-      if (dl && /^\d{4}-\d{2}-\d{2}$/.test(dl)) {
-        if (!max || dl > max) max = dl;
-      }
+      const dl = getEffectiveDeadline(t, list);
+      if (dl && (!max || dl > max)) max = dl;
     }
     return max;
   }
@@ -265,6 +314,9 @@
 
     _currentTaskId: null,
     _pickedIdByName: new Map(), // nameLower -> [id, ...]
+    _initialPredKey: '',
+    _lastSyncedPredKey: '',
+    _manualStartDate: false,
     _dropdownItems: [],
     _activeIndex: -1,
     _dropdownOpen: false,
@@ -284,6 +336,8 @@
       scoreTask,
       splitInputTail,
       parsePredecessorText,
+      predecessorSetKey,
+      getEffectiveDeadline,
       getMaxDeadline,
     },
 
@@ -305,6 +359,7 @@
 
       this._input.addEventListener('input', () => {
         this._refreshDropdown();
+        this._syncStartDateForPredecessors();
       });
 
       this._input.addEventListener('focus', () => {
@@ -393,6 +448,7 @@
       const tasks = getTasks();
       const byId = new Map(tasks.map(t => [t.id, t]));
       const predIds = Array.isArray(taskData?.predecessorIds) ? taskData.predecessorIds : [];
+      const validPredIds = [];
       const names = [];
       for (const id of predIds) {
         const t = byId.get(id);
@@ -400,10 +456,26 @@
         const name = String(t.content || '').trim();
         if (!name) continue;
         names.push(name);
+        validPredIds.push(t.id);
         this._pushPickedId(name, t.id);
       }
       if (this._input) {
         this._input.value = names.join(' ');
+      }
+      const predKey = predecessorSetKey(validPredIds);
+      this._initialPredKey = predKey;
+      this._lastSyncedPredKey = predKey;
+      const startEl = document.getElementById('taskStartDate');
+      const currentStart = startEl ? String(startEl.value || '').trim() : '';
+      if (validPredIds.length > 0 && !currentStart && startEl) {
+        const maxDl = getMaxDeadline(validPredIds, tasks);
+        if (maxDl) {
+          startEl.value = maxDl;
+          window.ModuleApp.Modal?.updateDateBtns?.();
+        }
+        this._manualStartDate = false;
+      } else {
+        this._manualStartDate = !!currentStart;
       }
     },
 
@@ -413,8 +485,25 @@
       return parsePredecessorText(this._input.value, tasks, this._pickedIdByName, this._currentTaskId);
     },
 
+    getEffectiveDeadline(taskOrId) {
+      return getEffectiveDeadline(taskOrId, getTasks());
+    },
+
     getMaxDeadline(ids) {
       return getMaxDeadline(ids, getTasks());
+    },
+
+    markStartDateManual() {
+      this._manualStartDate = true;
+    },
+
+    shouldSyncOnSave(predecessorIds, currentStartDate) {
+      if (!Array.isArray(predecessorIds) || predecessorIds.length === 0) return false;
+      if (!String(currentStartDate || '').trim()) return true;
+      const nextKey = predecessorSetKey(predecessorIds);
+      if (nextKey !== this._lastSyncedPredKey) return true;
+      if (nextKey !== this._initialPredKey && !this._manualStartDate) return true;
+      return false;
     },
 
     isDropdownOpen() {
@@ -484,7 +573,32 @@
       this._pushPickedId(name, task.id);
       this._input.value = (prefix ? prefix + ' ' : '') + name + ' ';
       this.closeDropdown();
+      this._syncStartDateForPredecessors();
       this._input.focus();
+    },
+
+    _syncStartDateForPredecessors(force = false) {
+      const startEl = document.getElementById('taskStartDate');
+      if (!startEl) return false;
+      const parsed = this.resolve();
+      if (parsed.error) return false;
+      const ids = Array.isArray(parsed.ids) ? parsed.ids : [];
+      const nextKey = predecessorSetKey(ids);
+      if (ids.length === 0) {
+        if (nextKey !== this._lastSyncedPredKey) this._lastSyncedPredKey = nextKey;
+        return false;
+      }
+      const changed = nextKey !== this._lastSyncedPredKey;
+      if (!force && !changed) return false;
+      this._lastSyncedPredKey = nextKey;
+      this._manualStartDate = false;
+      const maxDl = getMaxDeadline(ids, getTasks());
+      if (maxDl) {
+        startEl.value = maxDl;
+        window.ModuleApp.Modal?.updateDateBtns?.();
+        return true;
+      }
+      return false;
     },
 
     _refreshDropdown() {
@@ -740,6 +854,7 @@
           this._pushPickedId(name, t.id);
         }
         this._input.value = names.join(' ');
+        this._syncStartDateForPredecessors();
       }
 
       window.ModuleApp.Modal?.resumeTaskModal?.('#taskPredecessors');
