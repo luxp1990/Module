@@ -1,0 +1,27 @@
+name: Task regression tests
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'mcp-server/**'
+      - 'src-tauri/**'
+      - 'tests/**'
+      - '.github/workflows/task-regression.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Legacy and renderer regression tests
+        run: node --test tests/audit-regression.cjs tests/audit-compat.cjs
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Native Windows library tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --locked

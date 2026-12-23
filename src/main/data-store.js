@@ -339,6 +339,39 @@ class DataStore {
     }
   }
 
+  // Keep legacy offline writes readable by the native graph validator.
+  _predecessors(value, taskId = null) {
+    if (value == null) return [];
+    if (!Array.isArray(value) || value.some(id => typeof id !== 'string' || !id.trim())) {
+      throw new Error('前置任务 ID 必须是非空字符串数组');
+    }
+    const ids = [...new Set(value.map(id => id.trim()))];
+    if (!ids.length) return ids;
+    const byId = new Map(this.data.tasks.map(t => [t.id, t]));
+    const seen = new Set(), todo = [...ids];
+    while (todo.length) {
+      const id = todo.pop();
+      if (id === taskId) throw new Error('前置任务不能形成循环');
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const t = byId.get(id);
+      if (!t) throw new Error('前置任务不存在: ' + id);
+      for (const pred of t.predecessorIds || []) todo.push(pred);
+    }
+    return ids;
+  }
+
+  _removeDeletedPredecessors(ids) {
+    if (!ids.size) return;
+    const now = new Date().toISOString();
+    for (const t of this.data.tasks) {
+      if (t.predecessorIds?.some(id => ids.has(id))) {
+        t.predecessorIds = t.predecessorIds.filter(id => !ids.has(id));
+        t.updatedAt = now;
+      }
+    }
+  }
+
   createTask(input) {
     this._assertReadable();
     this._assertActiveParent(input.parentId);
@@ -352,6 +385,7 @@ class DataStore {
     }
     const task = {
       id: crypto.randomUUID(),
+      predecessorIds: this._predecessors(input.predecessorIds),
       content,
       deadline: normalizeDate(input.deadline),
       startDate: normalizeDate(input.startDate),
@@ -374,10 +408,13 @@ class DataStore {
   batchCreateTasks(inputs) {
     this._assertReadable();
     // Validate the whole request before adding any task. Client-supplied IDs are not supported.
-    for (const input of inputs) this._assertActiveParent(input.parentId);
+    const predecessors = inputs.map(input => {
+      this._assertActiveParent(input.parentId);
+      return this._predecessors(input.predecessorIds);
+    });
     const created = [];
     const affectedParents = new Set(); // [Bug 3] 收集需要重新传播的父节点，避免 O(N) 重复递归
-    for (const input of inputs) {
+    for (const [i, input] of inputs.entries()) {
       try {
         const content = (input.content || '').trim();
         if (!content) continue;
@@ -385,6 +422,7 @@ class DataStore {
         if (parent && this._computeLevel(parent) >= MAX_TASK_LEVEL) continue;
         const t = {
           id: crypto.randomUUID(),
+          predecessorIds: predecessors[i],
           content,
           deadline: normalizeDate(input.deadline),
           startDate: normalizeDate(input.startDate),
@@ -444,6 +482,7 @@ class DataStore {
         }
       }
     }
+    if ('predecessorIds' in updates) patch.predecessorIds = this._predecessors(updates.predecessorIds, id);
     Object.assign(task, patch);
     if ('deadline' in updates || 'startDate' in updates) {
       // Bug-假保存修复:用户显式修改了任务的时间,这是"权威输入",
@@ -496,6 +535,7 @@ class DataStore {
       }
     }
     this.data.tasks = this.data.tasks.filter(t => !toDelete.has(t.id));
+    this._removeDeletedPredecessors(toDelete);
     // Bug-自动规划结构性失明修复:删除完成后,旧父节点需要重新计算日期(子任务可能已全部消失)
     if (deletedTask && deletedTask.parentId) {
       this._propagateDatesToAncestors(deletedTask.parentId);
@@ -702,6 +742,7 @@ class DataStore {
       if (toDeleteIds.has(t.id)) deletedParentNames[t.id] = t.content;
     });
     this.data.tasks = this.data.tasks.filter(t => !toDeleteIds.has(t.id));
+    this._removeDeletedPredecessors(toDeleteIds);
     this.data.tasks.forEach(t => {
       if (t.parentId && toDeleteIds.has(t.parentId)) {
         const marker = '[原属: ' + (deletedParentNames[t.parentId] || '已清理') + '] ';

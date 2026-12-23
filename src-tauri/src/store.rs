@@ -16,6 +16,9 @@ pub const MAX_TASK_LEVEL: usize = 4;
 pub const MAX_DAILY_BACKUPS: usize = 10;
 pub const MAX_PRE_CHANGE_BACKUPS: usize = 5;
 
+#[cfg(test)]
+thread_local! { static DEADLINE_SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 static BACKUP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -986,132 +989,88 @@ impl DataStore {
             && b[8..10].iter().all(|c| c.is_ascii_digit())
     }
 
-    /// 有效截止：自身 + 活跃子孙最大值，否则继承最近祖先
-    fn effective_deadline(&self, task_id: &str) -> Option<String> {
-        let root_idx = self.data.tasks.iter().position(|t| t.id == task_id)?;
-        let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(self.data.tasks.len());
-        let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (idx, t) in self.data.tasks.iter().enumerate() {
-            by_id.insert(t.id.as_str(), idx);
-            if let Some(ref pid) = t.parent_id {
-                children.entry(pid.as_str()).or_default().push(idx);
-            }
-        }
-        let root = &self.data.tasks[root_idx];
-        let mut max_dl: Option<&str> = root
-            .deadline
-            .as_deref()
-            .filter(|d| Self::is_valid_date_str(d));
-        let mut visited: HashSet<&str> = HashSet::new();
-        visited.insert(root.id.as_str());
-        let mut stack: Vec<usize> = children.get(root.id.as_str()).cloned().unwrap_or_default();
-        while let Some(idx) = stack.pop() {
-            let cur = &self.data.tasks[idx];
-            if !visited.insert(cur.id.as_str()) {
-                continue;
-            }
-            if !cur.completed {
-                if let Some(d) = cur.deadline.as_deref().filter(|d| Self::is_valid_date_str(d)) {
-                    if max_dl.is_none_or(|m| d > m) {
-                        max_dl = Some(d);
-                    }
-                }
-            }
-            if let Some(kids) = children.get(cur.id.as_str()) {
-                stack.extend(kids.iter().copied());
-            }
-        }
-        if let Some(dl) = max_dl {
-            return Some(dl.to_string());
-        }
-        let mut seen_anc: HashSet<&str> = HashSet::new();
-        seen_anc.insert(root.id.as_str());
-        let mut cur_parent = root.parent_id.as_deref();
-        while let Some(pid) = cur_parent {
-            if !seen_anc.insert(pid) {
-                break;
-            }
-            let Some(&p_idx) = by_id.get(pid) else { break };
-            let parent = &self.data.tasks[p_idx];
-            if let Some(d) = parent.deadline.as_deref().filter(|d| Self::is_valid_date_str(d)) {
-                return Some(d.to_string());
-            }
-            cur_parent = parent.parent_id.as_deref();
-        }
-        None
-    }
-
+    /// One top-down and one bottom-up walk per snapshot, including archived/deep branches.
     fn effective_deadline_snapshot(&self) -> HashMap<String, Option<String>> {
-        self.data
-            .tasks
-            .iter()
-            .map(|t| (t.id.clone(), self.effective_deadline(&t.id)))
-            .collect()
+        #[cfg(test)]
+        DEADLINE_SNAPSHOTS.with(|n| n.set(n.get() + 1));
+        let tasks = &self.data.tasks;
+        let by_id: HashMap<&str, usize> = tasks.iter().enumerate()
+            .map(|(i, t)| (t.id.as_str(), i)).collect();
+        let own: Vec<_> = tasks.iter().map(|t|
+            t.deadline.as_deref().filter(|d| Self::is_valid_date_str(d))).collect();
+        let mut children = vec![Vec::new(); tasks.len()];
+        let mut order = Vec::with_capacity(tasks.len());
+        for (i, t) in tasks.iter().enumerate() {
+            match t.parent_id.as_deref().and_then(|id| by_id.get(id)) {
+                Some(&p) => children[p].push(i),
+                None => order.push(i),
+            }
+        }
+        let mut inherited = vec![None; tasks.len()];
+        let mut pos = 0;
+        while pos < order.len() {
+            let i = order[pos];
+            for &child in &children[i] {
+                inherited[child] = own[i].or(inherited[i]); // nearest ancestor's own date
+                order.push(child);
+            }
+            pos += 1;
+        }
+        let mut active_max = vec![None; tasks.len()];
+        for &i in order.iter().rev() {
+            let mut latest = own[i].filter(|_| !tasks[i].completed);
+            for &child in &children[i] { latest = latest.max(active_max[child]); }
+            active_max[i] = latest;
+        }
+        tasks.iter().enumerate().map(|(i, t)| {
+            let date = own[i].max(active_max[i]).or(inherited[i]);
+            (t.id.clone(), date.map(str::to_owned))
+        }).collect()
     }
 
-    /// 冲突只推迟级联：有效截止变晚的任务为种子，后继开始早于前置最晚有效截止时
-    /// 推迟到该截止当天（截止早于新开始时一并推迟，保证传递）；提前不动、已完成不动、防环。
-    fn cascade_predecessor_postpone(&mut self, before: &HashMap<String, Option<String>>) {
-        let mut triggered: HashSet<String> = HashSet::new();
-        for t in &self.data.tasks {
-            let after = self.effective_deadline(&t.id);
-            let increased = match (before.get(&t.id), &after) {
-                (Some(Some(b)), Some(a)) => a > b,
-                (Some(None), Some(_)) => true,
-                _ => false,
-            };
-            if increased {
-                triggered.insert(t.id.clone());
+    fn before_schedule_change(&self, relevant: bool) -> Option<HashMap<String, Option<String>>> {
+        (relevant && self.data.tasks.iter().any(|t| !t.completed && !t.predecessor_ids.is_empty()))
+            .then(|| self.effective_deadline_snapshot())
+    }
+
+    /// Each wave uses one immutable effective-date index, so a postponed child can
+    /// wake its parent's successor regardless of task ordering. Every changed deadline
+    /// strictly increases to an existing date; even mixed hierarchy/dependency paths terminate.
+    fn cascade_predecessor_postpone(&mut self, before: Option<HashMap<String, Option<String>>>) {
+        let Some(mut previous) = before else { return };
+        loop {
+            let current = self.effective_deadline_snapshot();
+            let increases: HashSet<&str> = current.iter().filter_map(|(id, date)| {
+                let date = date.as_ref()?;
+                previous.get(id).filter(|old| old.as_ref().is_none_or(|d| d < date))
+                    .map(|_| id.as_str())
+            }).collect();
+            if increases.is_empty() { break }
+            let mut deadline_changed = false;
+            for t in &mut self.data.tasks {
+                if t.completed || !t.predecessor_ids.iter().any(|p| increases.contains(p.as_str())) {
+                    continue;
+                }
+                let Some(required) = t.predecessor_ids.iter()
+                    .filter_map(|p| current.get(p)?.as_deref()).max() else { continue };
+                if t.start_date.as_deref().is_some_and(|d| d >= required) { continue }
+                t.start_date = Some(required.to_string());
+                if t.deadline.as_deref().is_some_and(|d| d < required) {
+                    t.deadline = Some(required.to_string());
+                    deadline_changed = true;
+                }
+                t.updated_at = Some(Utc::now().to_rfc3339());
             }
-        }
-        if triggered.is_empty() {
-            return;
-        }
-        let n = self.data.tasks.len();
-        for _ in 0..=n {
-            let mut pushed_any = false;
-            for idx in 0..n {
-                let task = &self.data.tasks[idx];
-                if task.completed || task.predecessor_ids.is_empty() {
-                    continue;
-                }
-                if !task.predecessor_ids.iter().any(|pid| triggered.contains(pid)) {
-                    continue;
-                }
-                let Some(constraint) = self.compute_predecessor_start_date(idx) else {
-                    continue;
-                };
-                let needs_push = match task.start_date.as_deref() {
-                    Some(sd) => constraint.as_str() > sd,
-                    None => true,
-                };
-                if !needs_push {
-                    continue;
-                }
-                let task = &mut self.data.tasks[idx];
-                task.start_date = Some(constraint.clone());
-                if task.deadline.as_deref().is_some_and(|d| d < constraint.as_str()) {
-                    task.deadline = Some(constraint);
-                }
-                task.updated_at = Some(Utc::now().to_rfc3339());
-                triggered.insert(task.id.clone());
-                pushed_any = true;
-            }
-            if !pushed_any {
-                break;
-            }
+            if !deadline_changed { break }
+            previous = current;
         }
     }
 
     fn compute_predecessor_start_date(&self, task_idx: usize) -> Option<String> {
-        let pred_ids = &self.data.tasks[task_idx].predecessor_ids;
-        if pred_ids.is_empty() {
-            return None;
-        }
-        pred_ids
-            .iter()
-            .filter_map(|pid| self.effective_deadline(pid))
-            .max()
+        let ids = &self.data.tasks[task_idx].predecessor_ids;
+        if ids.is_empty() { return None }
+        let dates = self.effective_deadline_snapshot();
+        ids.iter().filter_map(|p| dates.get(p)?.as_ref()).max().cloned()
     }
 
     fn apply_predecessor_start_date(&mut self, task_id: &str) -> bool {
@@ -1165,6 +1124,7 @@ impl DataStore {
         task.completed = false;
 
         let task_id = task.id.clone();
+        let before = self.before_schedule_change(task.parent_id.is_some());
         self.push_undo("创建任务");
         self.data.tasks.push(task);
         Self::validate_tasks(&self.data.tasks)?;
@@ -1174,6 +1134,7 @@ impl DataStore {
             self.propagate_dates_to_ancestors(&task_id, false);
         }
 
+        self.cascade_predecessor_postpone(before);
         let created = self
             .data
             .tasks
@@ -1208,6 +1169,7 @@ impl DataStore {
         }
 
         let created_ids: Vec<String> = prepared.iter().map(|t| t.id.clone()).collect();
+        let before = self.before_schedule_change(prepared.iter().any(|t| t.parent_id.is_some()));
         self.push_undo("批量创建任务");
         self.data.tasks.extend(prepared);
 
@@ -1220,6 +1182,7 @@ impl DataStore {
             self.propagate_dates_from_seeds(seeds);
         }
 
+        self.cascade_predecessor_postpone(before);
         let created: Vec<Task> = created_ids
             .iter()
             .filter_map(|id| self.data.tasks.iter().find(|t| &t.id == id).cloned())
@@ -1307,7 +1270,13 @@ impl DataStore {
 
         self.push_undo("更新任务");
 
-        let eff_before = self.effective_deadline_snapshot();
+        let task = &self.data.tasks[task_idx];
+        let schedule_change = staged_deadline.as_ref().is_some_and(|v| v != &task.deadline)
+            || staged_parent_id.as_ref().is_some_and(|v| v != &task.parent_id)
+            || (self.data.config.auto_plan && (staged_start_date.as_ref().is_some_and(|v| v != &task.start_date)
+                || staged_predecessor_ids.as_ref().is_some_and(|v| v != &task.predecessor_ids)
+                || (!task.predecessor_ids.is_empty() && task.start_date.is_none())));
+        let eff_before = self.before_schedule_change(schedule_change);
         let old_pred_set: HashSet<String> = self.data.tasks[task_idx]
             .predecessor_ids
             .iter()
@@ -1368,7 +1337,7 @@ impl DataStore {
         if should_apply_pred {
             self.apply_predecessor_start_date(id);
         }
-        if self.data.config.auto_plan {
+        if self.data.config.auto_plan && schedule_change {
             let mut seeds = vec![(id.to_string(), true)];
             if new_parent_changed {
                 if let Some(ref op) = old_parent {
@@ -1377,7 +1346,7 @@ impl DataStore {
             }
             self.propagate_dates_from_seeds(seeds);
         }
-        self.cascade_predecessor_postpone(&eff_before);
+        self.cascade_predecessor_postpone(eff_before);
 
         Ok(self.data.tasks[task_idx].clone())
     }
@@ -2751,6 +2720,39 @@ mod tests {
         // Moving predecessor earlier does not pull successors back
         s.update_task("a", json!({ "deadline": "2026-05-02" })).unwrap();
         assert_eq!(s.get_task("b").unwrap().start_date.as_deref(), Some("2026-05-10"));
+    }
+
+    #[test]
+    fn cascade_sees_ancestor_affected_by_postponed_child_and_child_creation() {
+        let mut tmp = TempStore::new();
+        let s = &mut tmp.0;
+        s.create_task(make_task("p", None, None, &[])).unwrap();
+        s.create_task(make_task("c", None, Some("2026-05-04"), &["p"])).unwrap();
+        s.create_task(make_task("a", None, Some("2026-05-01"), &[])).unwrap();
+        let mut b = make_task("b", None, Some("2026-05-03"), &["a"]);
+        b.parent_id = Some("p".into());
+        s.create_task(b).unwrap();
+        assert_eq!(s.get_task("c").unwrap().start_date.as_deref(), Some("2026-05-03"));
+        s.update_task("a", json!({"deadline":"2026-05-10"})).unwrap();
+        for id in ["b","c"] {
+            assert_eq!(s.get_task(id).unwrap().deadline.as_deref(), Some("2026-05-10"));
+        }
+        let mut later = make_task("later", None, Some("2026-05-15"), &[]);
+        later.parent_id = Some("p".into());
+        s.batch_create_tasks(vec![later]).unwrap();
+        assert_eq!(s.get_task("c").unwrap().deadline.as_deref(), Some("2026-05-15"));
+    }
+
+    #[test]
+    fn note_only_edits_skip_all_effective_deadline_snapshots() {
+        let mut tmp = TempStore::new();
+        let s = &mut tmp.0;
+        s.create_task(make_task("a", None, Some("2026-05-01"), &[])).unwrap();
+        s.create_task(make_task("b", None, Some("2026-05-03"), &["a"])).unwrap();
+        s.data.config.auto_plan = true;
+        DEADLINE_SNAPSHOTS.with(|n| n.set(0));
+        s.update_task("b", json!({"notes":"n","deadline":"2026-05-03","startDate":"2026-05-01","predecessorIds":["a"]})).unwrap();
+        DEADLINE_SNAPSHOTS.with(|n| assert_eq!(n.get(), 0));
     }
 
     #[test]
