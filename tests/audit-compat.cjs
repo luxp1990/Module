@@ -211,3 +211,55 @@ test('compat reorder validates the final arrangement and permits partial sort it
   assert.equal(store.reorderTasks([{id:first.id, order:321}]), true);
   assert.equal(store.getAll().find(task => task.id === first.id).parentId, second.id);
 });
+
+test('offline MCP persists selected graph edges, rejects bad batches/patches and unlinks deleted tasks', async t => {
+  const store = fixture(t);
+  // Force offline before loading the bridge; the test cannot contact a running desktop.
+  const ipcModule = require('../src/main/local-ipc');
+  const mocked = t.mock.method(ipcModule, 'callLocalIpc', async () => { throw Error('offline'); });
+  const bridgePath = require.resolve('../mcp-server/bridge');
+  delete require.cache[bridgePath];
+  const Bridge = require(bridgePath);
+  t.after(() => { delete require.cache[bridgePath]; mocked.mock.restore(); });
+  const bridge = new Bridge();
+  bridge.dataFile = store.dataFile;
+  const a = (await bridge.createTask({content:'a'})).task;
+  const b = (await bridge.createTask({content:'b',predecessorIds:[a.id,' '+a.id+' ']})).task;
+  const c = (await bridge.batchCreateTasks([{content:'c',predecessorIds:[b.id]}])).tasks[0];
+  const read = () => JSON.parse(fs.readFileSync(store.dataFile)).tasks;
+  assert.deepEqual(read().find(t=>t.id===b.id).predecessorIds,[a.id]);
+  assert.deepEqual(c.predecessorIds,[b.id]);
+  const bytes=fs.readFileSync(store.dataFile);
+  await assert.rejects(bridge.updateTask(a.id,{predecessorIds:[c.id]}),/循环/);
+  await assert.rejects(bridge.batchCreateTasks([{content:'ok'},{content:'bad',predecessorIds:['missing']}]),/不存在/);
+  assert.deepEqual(fs.readFileSync(store.dataFile),bytes);
+  await bridge.updateTask(c.id,{predecessorIds:[a.id,b.id]});
+  await bridge.deleteTask(a.id);
+  assert.deepEqual(read().find(t=>t.id===b.id).predecessorIds,[]);
+  assert.deepEqual(read().find(t=>t.id===c.id).predecessorIds,[b.id]);
+  assert(read().find(t=>t.id===b.id).updatedAt);
+});
+test('retention cleanup drops predecessor edges without removing surviving edges',t=>{
+  const store=fixture(t);
+  const a=store.createTask({content:'old'}), b=store.createTask({content:'keep'});
+  const c=store.createTask({content:'successor',predecessorIds:[a.id,b.id]});
+  Object.assign(store.data.tasks.find(t=>t.id===a.id),{completed:true,completedAt:'2000-01-01T00:00:00Z'});
+  store.cleanupOldCompleted();
+  assert.deepEqual(store.data.tasks.find(t=>t.id===c.id).predecessorIds,[b.id]);
+});
+test('picker preserves exact IDs when a concatenation is also a task name',()=>{
+  const tasks=[{id:'a',content:'设计'},{id:'b',content:'评审'},{id:'c',content:'设计 评审'}];
+  const window={ModuleApp:{State:{state:{tasks}}}}, document={getElementById:()=>null};
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT,'src/renderer/components/predecessor-picker.js'),'utf8'),{window,document});
+  const p=window.ModuleApp.PredecessorPicker;
+  p._initialized=true; p._input={value:'',focus(){}};
+  p.open({predecessorIds:['a','b']},'x');
+  assert.equal(p._input.value,'设计 评审');
+  assert.deepEqual(Array.from(p.resolve().ids),['a','b']);
+  p._input.value='评审'; assert.deepEqual(Array.from(p.resolve().ids),['b']);
+  p.open({predecessorIds:['c']},'x');
+  assert.deepEqual(Array.from(p.resolve().ids),['c']);
+  p.open({predecessorIds:[]},'x');
+  p._pickFromDropdown(tasks[0]); p._pickFromDropdown(tasks[1]);
+  assert.deepEqual(Array.from(p.resolve().ids),['a','b']);
+});

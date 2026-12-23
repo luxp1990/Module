@@ -460,7 +460,7 @@
         this._pushPickedId(name, t.id);
       }
       if (this._input) {
-        this._input.value = names.join(' ');
+        this._setSelection(validPredIds, names);
       }
       const predKey = predecessorSetKey(validPredIds);
       this._initialPredKey = predKey;
@@ -479,9 +479,18 @@
       }
     },
 
+    _setSelection(ids, names) {
+      this._input.value = names.join(' ');
+      this._selection = { text: this._input.value, ids: [...ids] };
+    },
+
     resolve() {
       if (!this._input) return { ids: [] };
       const tasks = getTasks();
+      if (this._selection && this._selection.text === this._input.value) {
+        // Display text is not an encoding: ["a","b"] and ["a b"] look identical.
+        return { ids: [...this._selection.ids] };
+      }
       return parsePredecessorText(this._input.value, tasks, this._pickedIdByName, this._currentTaskId);
     },
 
@@ -570,8 +579,15 @@
 
       const { prefix } = splitInputTail(this._input.value, tasks);
       const name = String(task.content || '').trim();
+      const original = this._selection;
+      const resolvedPrefix = original && prefix.trim() === original.text.trim()
+        ? { ids: original.ids }
+        : parsePredecessorText(prefix, tasks, this._pickedIdByName, this._currentTaskId);
       this._pushPickedId(name, task.id);
       this._input.value = (prefix ? prefix + ' ' : '') + name + ' ';
+      this._selection = resolvedPrefix.error ? null : {
+        text: this._input.value, ids: [...new Set([...resolvedPrefix.ids, task.id])]
+      };
       this.closeDropdown();
       this._syncStartDateForPredecessors();
       this._input.focus();
@@ -697,7 +713,7 @@
       const tasks = getTasks();
       // 尽量预选当前已输入的有效前置任务
       this._pickSelectedIds = new Set();
-      const parsed = parsePredecessorText(this._input?.value || '', tasks, this._pickedIdByName, this._currentTaskId);
+      const parsed = this.resolve();
       if (parsed.ids) {
         for (const id of parsed.ids) this._pickSelectedIds.add(id);
       } else {
@@ -844,16 +860,17 @@
         const tasks = getTasks();
         const byId = new Map(tasks.map(t => [t.id, t]));
         this._pickedIdByName = new Map();
-        const names = [];
+        const names = [], ids = [];
         for (const id of this._pickSelectedIds) {
           const t = byId.get(id);
           if (!t) continue;
           const name = String(t.content || '').trim();
           if (!name) continue;
           names.push(name);
+          ids.push(id);
           this._pushPickedId(name, t.id);
         }
-        this._input.value = names.join(' ');
+        this._setSelection(ids, names);
         this._syncStartDateForPredecessors();
       }
 

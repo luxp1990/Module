@@ -75,6 +75,7 @@ const tools = [
           enum: ['p0', 'p1', 'p2'],
           description: '任务优先级：p0(高), p1(中,默认), p2(低)'
         },
+        predecessorIds: { type: 'array', items: { type: 'string' }, description: '前置任务 ID 列表' },
         startDate: {
           type: 'string',
           description: '开始日期，格式 YYYY-MM-DD，如 2026-11-03'
@@ -107,6 +108,7 @@ const tools = [
               content: { type: 'string', description: '任务标题（必填）' },
               parentId: { type: 'string', description: '父任务ID' },
               priority: { type: 'string', enum: ['p0', 'p1', 'p2'] },
+              predecessorIds: { type: 'array', items: { type: 'string' }, description: '前置任务 ID 列表' },
               startDate: { type: 'string', description: 'YYYY-MM-DD' },
               deadline: { type: 'string', description: 'YYYY-MM-DD' },
               notes: { type: 'string' }
@@ -133,6 +135,7 @@ const tools = [
           type: 'string',
           description: '更新后的任务标题'
         },
+        predecessorIds: { type: 'array', items: { type: 'string' }, description: '前置任务 ID 列表' },
         startDate: {
           type: 'string',
           description: '开始日期 YYYY-MM-DD（传 null 可清空）'

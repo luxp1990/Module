@@ -256,6 +256,7 @@ class DataBridge {
         content: t.content,
         priority: t.priority,
         startDate: t.startDate || null,
+        predecessorIds: t.predecessorIds || [],
         deadline: t.deadline || null,
         completed: !!t.completed,
         completedAt: t.completedAt || null,
@@ -283,6 +284,7 @@ class DataBridge {
         content: t.content,
         priority: t.priority,
         startDate: t.startDate || null,
+        predecessorIds: t.predecessorIds || [],
         deadline: t.deadline || null,
         completed: !!t.completed,
         parentId: t.parentId || null,
@@ -332,6 +334,7 @@ class DataBridge {
       parentId: input.parentId || undefined,
       priority: ['p0', 'p1', 'p2'].includes(input.priority) ? input.priority : 'p1',
       startDate: input.startDate || undefined,
+      predecessorIds: input.predecessorIds,
       deadline: input.deadline || undefined,
       notes: input.notes || undefined
     };
@@ -354,6 +357,7 @@ class DataBridge {
       parentId: t.parentId || undefined,
       priority: ['p0', 'p1', 'p2'].includes(t.priority) ? t.priority : 'p1',
       startDate: t.startDate || undefined,
+      predecessorIds: t.predecessorIds,
       deadline: t.deadline || undefined,
       notes: t.notes || undefined
     })).filter(t => t.content);
