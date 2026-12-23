@@ -59,5 +59,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ver = (Get-Content package.json | ConvertFrom-Json).version
-          $notes = "Module v2.2.8 - predecessor tasks, shortcut hints, and settings fixes. Tasks can now have predecessor tasks: set them in the edit dialog by typing with autocomplete (top matches, arrow keys and Enter, space-separated for several) or by picking directly in the hierarchy view; a task starts when its latest predecessor ends, and unknown, self, or cyclic predecessors are rejected. A circled hint button next to Settings now shows the hierarchy-view keyboard shortcuts on hover, in the UI language. Global shortcut recording now truly pauses the old hotkey while recording, accepts Shift+digit/symbol combinations, and rolls back cleanly on save failure. The AI assistant model field is now a searchable dropdown: fetched models can be picked from the full list and model names can still be typed freely. The portable zip needs the Microsoft Edge WebView2 runtime (preinstalled on Windows 11 and most Windows 10 machines); the installer handles it automatically.`n`nModule v2.2.8 — 前置任务、快捷键提示与设置修复。任务现在可设置前置任务：在编辑弹窗里打字联想选取（显示最接近的匹配、方向键与回车确认、空格分隔多个），或点侧边按钮直接在层级视图点选；任务开始时间以前置任务中最晚的结束时间为准，不存在、选自己或成环的前置会被拒绝保存。设置按钮旁新增圆圈提示按钮，悬停按界面语言显示层级视图操作快捷键。全局快捷键录入时真正暂停旧热键，支持 Shift+数字/符号组合，保存失败干净回滚。AI 助手模型改为可搜索下拉：拉取的模型可从全量列表选择，模型名仍可自由手填。便携版（portable zip）需要系统装有 Microsoft Edge WebView2 运行时——Windows 11 已预装，Windows 10 绝大多数机器也已有；安装版会自动处理。"
+          $notes = @'
+          Module v2.2.9 — predecessor task scheduling and integrity
+
+          - #29: Start dates derived from predecessors are filled in immediately using the effective deadline. Schedule changes only postpone conflicting successors; manually set start dates are preserved.
+          - #30: Dependency changes now propagate through parent tasks to downstream successors. Editing unrelated fields, such as notes, no longer recalculates the whole dependency graph.
+          - #30: The task picker retains the IDs of previously selected tasks even when titles overlap. Legacy Electron and offline MCP operations now preserve valid predecessor links and remove stale references when a task is deleted.
+
+          Module v2.2.9：前置任务排期与数据一致性修复
+          - #29：按前置任务的有效截止日期即时回填开始日期。发生排期冲突时只向后推迟，保留手动设置的开始日期。
+          - #30：排期变化可以经父任务传递至后续依赖；仅编辑备注等无关字段时，不再重算整张依赖图。
+          - #30：任务名称重叠时，编辑器仍保留原选项的 ID；旧版 Electron 与离线 MCP 会保留正确的前置关系，删除任务时也会清除对应引用。
+
+          Windows: choose the setup EXE for installation or the ZIP for portable use. The portable build requires Microsoft Edge WebView2 Runtime; the installer handles this automatically.
+          Windows 可选安装包或便携 ZIP。便携版需要 Microsoft Edge WebView2 运行时，安装包会自动处理。
+          '@
           gh release create "v$ver" --title "Module v$ver" --notes $notes "dist/Module Setup $ver.exe" "dist/v$ver/Module-$ver-win.zip"
