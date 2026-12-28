@@ -339,6 +339,30 @@ class DataStore {
     }
   }
 
+  _assertCanReparent(task, newParentId) {
+    if (newParentId == null) return;
+    if (typeof newParentId !== 'string' || !newParentId) throw new Error('父任务 ID 无效');
+    if (newParentId === task.id) throw new Error('任务层级存在循环引用');
+    const parent = this.data.tasks.find(t => t.id === newParentId);
+    if (!parent) throw new Error('父任务不存在');
+    if (!task.completed && parent.completed) throw new Error('请先恢复已完成的父任务');
+
+    const visited = new Set([task.id]);
+    let current = parent;
+    let newLevel = 0;
+    while (current) {
+      if (visited.has(current.id)) throw new Error('任务层级存在循环引用');
+      visited.add(current.id);
+      if (!task.completed && current.completed) throw new Error('请先恢复已完成的父任务');
+      newLevel++;
+      current = current.parentId ? this.data.tasks.find(t => t.id === current.parentId) : null;
+    }
+    if (!task.completed) {
+      const deepest = newLevel + this._getSubtreeMaxDepth(task.id) - 1;
+      if (deepest > MAX_TASK_LEVEL) throw new Error('任务层级不能超过五级');
+    }
+  }
+
   // Keep legacy offline writes readable by the native graph validator.
   _predecessors(value, taskId = null) {
     if (value == null) return [];
@@ -483,6 +507,21 @@ class DataStore {
       }
     }
     if ('predecessorIds' in updates) patch.predecessorIds = this._predecessors(updates.predecessorIds, id);
+    const oldParentId = task.parentId || null;
+    if ('parentId' in updates) {
+      const rawParentId = updates.parentId;
+      const newParentId = (rawParentId === '' || rawParentId === undefined || rawParentId === null)
+        ? null
+        : rawParentId;
+      if (newParentId !== null && typeof newParentId !== 'string') {
+        throw new Error('父任务 ID 无效');
+      }
+      if (newParentId !== oldParentId) {
+        this._assertCanReparent(task, newParentId);
+        patch.parentId = newParentId;
+        if (!('order' in updates)) patch.order = this.getNextOrder(newParentId);
+      }
+    }
     Object.assign(task, patch);
     if ('deadline' in updates || 'startDate' in updates) {
       // Bug-假保存修复:用户显式修改了任务的时间,这是"权威输入",
@@ -493,6 +532,10 @@ class DataStore {
     // [Bug 1] importSnapshot 合并时依赖 updatedAt 比较新旧，updateTask 必须补上时间戳
     task.updatedAt = new Date().toISOString();
     this._buildChildrenMap();
+    if (Object.hasOwn(patch, 'parentId')) {
+      if (oldParentId) this._propagateDatesToAncestors(oldParentId);
+      this._propagateDatesToAncestors(id);
+    }
     this.save();
     return task;
   }

@@ -1,23 +1,51 @@
 # Module 任务管理器 — MCP (Model Context Protocol) 服务
 
-> 本服务遵循 Anthropic 标准 **Model Context Protocol (MCP)** 协议规范，通过 `stdio` 传输 JSON-RPC 2.0，为各类 AI Agent（如 Claude Desktop、Cursor、Antigravity、VS Code Copilot 等）提供对 **Module 任务管理器** 的双向智能调度能力。
+> 本目录是 **Node.js 版** MCP 服务，遵循 Anthropic 标准 **Model Context Protocol (MCP)**，通过 `stdio` 传输 JSON-RPC 2.0。随应用发布的推荐入口是原生服务 `module.exe --mcp`（Rust 实现，无需 Node.js）。
 
 ---
 
 ## 🌟 核心特色：混合双模设计 (Hybrid Online/Offline)
 
-1. **主程序运行中（在线模式）**：
-   * MCP 服务通过 Windows 原生命名管道（`\\.\pipe\module-taskmanager-ipc`）与 Electron 主进程通信。
-   * AI 创建、更新或完成任务时，主窗口与桌面悬浮挂件**毫秒级无感热刷新**，直观呈现最新状态。
-2. **主程序未启动（离线模式）**：
-   * MCP 服务独立加载 Node.js 数据引擎，直接读写本地数据库文件（`tasks-data.json`）。
-   * 完整复用 `autoPlan` 向上工期传播、层级树校验与原子落盘机制。下次启动 Module，数据自动呈现。
+发布版 Module 是 **Tauri 2** 构建的 `module.exe`。`src-tauri/` 里没有命名管道服务端；管道只存在于 Electron 开发态主进程。因此：
+
+1. **推荐：原生 MCP（Tauri 发布版）**  
+   使用 `module.exe --mcp`。AI 客户端直接拉起应用自带的 stdio 服务，读写同一份本地任务数据。
+
+2. **在线模式（仅 Electron 开发态）**  
+   当你通过 `npm start` 运行 Electron 版时，本目录的 Node MCP 会通过本地命名管道  
+   `\\.\pipe\module-taskmanager-ipc-<用户名>`  
+   与主进程通信。任务变更会推送到主窗口与桌面组件。
+
+3. **离线模式（Node MCP 的默认路径，也是对着 Tauri 发布版运行时的实际路径）**  
+   管道不可达时，Node MCP 直接读写 `tasks-data.json`。写入前会做内容哈希校验；磁盘内容与加载时不一致则中止，避免覆盖其他进程的修改。  
+   Tauri 版 Module 大约每 2 秒读取一次磁盘变更，因此通过本 Node 服务做的修改会在下一次同步时出现在界面上。
+
+> 想要真正的实时联动，请使用随应用发布的 `module.exe --mcp`。
+
+两套实现的工具清单并不完全相同。Node 侧以 [`tools.js`](tools.js) 为准，Rust 侧以 [`src-tauri/src/mcp.rs`](../src-tauri/src/mcp.rs) 为准。
 
 ---
 
 ## 🚀 客户端配置指南
 
-### 1. Claude Desktop 配置
+把下面路径换成你本机的实际路径。
+
+### 推荐：原生 `module.exe --mcp`
+
+```json
+{
+  "mcpServers": {
+    "module-taskmanager": {
+      "command": "C:\\Path\\To\\module.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+### 开发调试：Node.js `mcp-server/server.js`
+
+#### 1. Claude Desktop 配置
 
 打开 Claude Desktop 配置文件：
 * Windows: `%APPDATA%\Claude\claude_desktop_config.json`
@@ -31,14 +59,14 @@
     "module-taskmanager": {
       "command": "node",
       "args": [
-        "D:\\onedrive\\Desktop\\工具库\\肥仔\\任务管理器\\mcp-server\\server.js"
+        "<仓库路径>/mcp-server/server.js"
       ]
     }
   }
 }
 ```
 
-### 2. Cursor / VS Code 配置
+#### 2. Cursor / VS Code 配置
 
 在项目根目录或全局设置中添加 MCP Server 配置：
 
@@ -47,22 +75,24 @@
   "mcpServers": {
     "module-taskmanager": {
       "command": "node",
-      "args": ["D:/onedrive/Desktop/工具库/肥仔/任务管理器/mcp-server/server.js"]
+      "args": ["<仓库路径>/mcp-server/server.js"]
     }
   }
 }
 ```
 
-### 3. Antigravity 配置
+#### 3. Antigravity 配置
 
 在 Antigravity 的 MCP 设置中添加命令：
 * **Server Name**: `module-taskmanager`
 * **Command**: `node`
-* **Arguments**: `["D:/onedrive/Desktop/工具库/肥仔/任务管理器/mcp-server/server.js"]`
+* **Arguments**: `["<仓库路径>/mcp-server/server.js"]`
 
 ---
 
 ## 🛠️ 提供的 MCP Tools 清单
+
+下表描述的是本目录 Node 实现（`tools.js`）。原生 `module.exe --mcp` 提供同名工具，但部分参数不同，例如 Node 的 `get_tasks` / `get_task_tree` 支持 `scopeId`。
 
 | 工具名称 | 功能描述 | 核心参数示例 |
 |---|---|---|
@@ -82,9 +112,9 @@
 
 ## 💻 命令行快速调试
 
-在终端中可直接执行自动化测试套件：
+在终端中可直接执行：
 
 ```bash
-npm run mcp        # 启动标准 stdio MCP 监听服务
-node tests/_test_mcp_service.js  # 执行 14 项 MCP 端到端回归测试
+npm run mcp        # 启动 Node stdio MCP 监听服务
+node tests/_test_mcp_service.js  # 执行 MCP 端到端回归测试
 ```

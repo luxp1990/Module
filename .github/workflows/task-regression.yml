@@ -7,6 +7,15 @@ on:
       - 'src-tauri/**'
       - 'tests/**'
       - '.github/workflows/task-regression.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'mcp-server/**'
+      - 'src-tauri/**'
+      - 'tests/**'
+      - '.github/workflows/task-regression.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

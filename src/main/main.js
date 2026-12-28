@@ -1298,7 +1298,7 @@ ipcMain.handle('data:export', async () => {
 ipcMain.handle('data:readFile', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: '选择要导入的 JSON 文件',
-    filters: [{ name: 'JSON 鏂囦欢', extensions: ['json'] }],
+    filters: [{ name: 'JSON 文件', extensions: ['json'] }],
     properties: ['openFile'],
   });
   if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true };

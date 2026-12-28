@@ -263,3 +263,89 @@ test('picker preserves exact IDs when a concatenation is also a task name',()=>{
   p._pickFromDropdown(tasks[0]); p._pickFromDropdown(tasks[1]);
   assert.deepEqual(Array.from(p.resolve().ids),['a','b']);
 });
+
+test('compat updateTask writes parentId and rejects invalid reparenting', t => {
+  const store = fixture(t);
+  const parent = store.createTask({content:'parent'});
+  const child = store.createTask({content:'child'});
+  store.updateTask(child.id, { parentId: parent.id });
+  assert.equal(store.getAll().find(task => task.id === child.id).parentId, parent.id);
+
+  const beforeCycle = JSON.stringify(store.getAll());
+  assert.throws(() => store.updateTask(parent.id, { parentId: child.id }), /循环/);
+  assert.equal(JSON.stringify(store.getAll()), beforeCycle);
+
+  assert.throws(() => store.updateTask(child.id, { parentId: 'missing-task' }), /父任务不存在/);
+  const done = store.createTask({content:'done'});
+  store.completeTask(done.id);
+  assert.throws(() => store.updateTask(child.id, { parentId: done.id }), /已完成/);
+  assert.equal(store.getAll().find(task => task.id === child.id).parentId, parent.id);
+
+  store.updateTask(child.id, { parentId: null });
+  assert.equal(store.getAll().find(task => task.id === child.id).parentId, null);
+});
+
+test('Node MCP rejects arguments that fail the tool inputSchema', async t => {
+  const { spawn } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'module-mcp-schema-'));
+  const dataFile = path.join(dir, 'tasks.json');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const child = spawn(process.execPath, [path.join(ROOT, 'mcp-server/server.js')], {
+    env: { ...process.env, MODULE_DATA_PATH: dataFile },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  t.after(() => { child.kill(); });
+
+  let nextId = 0;
+  const pending = new Map();
+  let buffer = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', chunk => {
+    buffer += chunk;
+    let newline;
+    while ((newline = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (!line) continue;
+      const message = JSON.parse(line);
+      const waiter = pending.get(message.id);
+      if (!waiter) continue;
+      pending.delete(message.id);
+      waiter(message);
+    }
+  });
+
+  function send(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const id = ++nextId;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`MCP timeout: ${method}`));
+      }, 8000);
+      pending.set(id, message => {
+        clearTimeout(timer);
+        resolve(message);
+      });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  }
+
+  const missing = await send('tools/call', { name: 'create_task', arguments: {} });
+  assert.equal(missing.result.isError, true);
+  assert.match(missing.result.content[0].text, /missing required field "content"/);
+
+  const badType = await send('tools/call', { name: 'get_tasks', arguments: { limit: 'five' } });
+  assert.equal(badType.result.isError, true);
+  assert.match(badType.result.content[0].text, /field "limit" must be an integer/);
+
+  const created = await send('tools/call', {
+    name: 'create_task',
+    arguments: { content: 'schema-ok' },
+  });
+  assert.equal(created.result.isError, false);
+  const listed = await send('tools/call', { name: 'get_tasks', arguments: { status: 'all', limit: 10 } });
+  assert.equal(listed.result.isError, false);
+  const payload = JSON.parse(listed.result.content[0].text);
+  assert.equal(payload.tasks.some(task => task.content === 'schema-ok'), true);
+});

@@ -191,6 +191,12 @@ npm run test:audit
 
 ---
 
+### 📄 许可证
+
+本项目基于 [MIT License](LICENSE) 开源，可自由使用、修改与分发。
+
+---
+
 <a id="english"></a>
 
 ## Module — Lightweight Desktop Task Manager (English)
@@ -247,3 +253,62 @@ Built with **Tauri 2.0 + Rust / System WebView2** for instant cold starts and lo
 - **📊 Interactive Gantt Chart**: Frozen left task-name column, 50%–200% zoom, day/week/month/quarter scales, hover task details, and Excel/CSV/PNG/SVG export.
 - **📰 Automatic Weekly Reports & Notes**: ISO-week progress tracking, daily completion charts, pinned color-coded notes, and multi-step Undo (`Ctrl+Z`).
 - **🔌 Native MCP Server**: Run `module.exe --mcp` to connect Claude Desktop, Cursor, or Antigravity directly to your tasks and notes.
+
+---
+
+### 📦 Download
+
+Get the latest build from the [Releases page](https://github.com/luxp1990/Module/releases/latest):
+
+| Build | File | Notes |
+| :--- | :--- | :--- |
+| **Installer (NSIS)** | `Module.Setup.<version>.exe` | Standard Windows setup wizard with desktop shortcut and tray support |
+| **Portable (ZIP)** | `Module-<version>-win.zip` | Unzip and run; includes a standalone `module.exe` |
+
+The portable build needs the WebView2 runtime (built into Windows 11; the installer installs it automatically). Release binaries are not code-signed yet. If SmartScreen appears, confirm the file came from this repository's Releases page.
+
+---
+
+### 🛠️ Build from Source and Test
+
+```bash
+# Install dependencies
+npm install
+
+# Start Tauri in development mode
+npm run tauri:dev
+
+# Build the Release .exe and NSIS installer
+npm run tauri:build
+
+# Package the installer and portable zip into dist/
+node scripts/package-dist.js
+
+# Run the full audit suite (JS regression/compat + UI launch + Rust unit tests)
+npm run test:audit
+```
+
+CI runs the headless checks in `.github/workflows/task-regression.yml` (`tests/audit-regression.cjs`, `tests/audit-compat.cjs`, and `cargo test --lib`). UI tests that open real windows run locally.
+
+---
+
+### 🤖 MCP Setup Example
+
+```json
+{
+  "mcpServers": {
+    "module-taskmanager": {
+      "command": "C:\\Path\\To\\module.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+The recommended setup uses the native server shipped with the app (`module.exe --mcp`, no Node.js required). A separate Node.js implementation lives in `mcp-server/` (`npm run mcp`) for development and debugging. See [mcp-server/README.md](mcp-server/README.md) for details.
+
+---
+
+### 📄 License
+
+Released under the [MIT License](LICENSE). You may use, modify, and distribute this project freely.
