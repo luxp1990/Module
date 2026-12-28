@@ -96,7 +96,25 @@ pub fn run_mcp_server(store: Arc<Mutex<DataStore>>) {
                 let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
 
-                let mut s = store.lock().unwrap();
+                let mut s = match store.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => {
+                        let res = JsonRpcResponse {
+                            jsonrpc: "2.0".to_string(),
+                            id,
+                            result: Some(json!({
+                                "isError": true,
+                                "content": [
+                                    { "type": "text", "text": "Error: store lock poisoned" }
+                                ]
+                            })),
+                            error: None,
+                        };
+                        let _ = writeln!(stdout, "{}", serde_json::to_string(&res).unwrap());
+                        let _ = stdout.flush();
+                        continue;
+                    }
+                };
                 // Each request sees external changes; save still rejects a concurrent race.
                 match s.refresh_from_disk().and_then(|()| execute_tool(&mut s, tool_name, arguments)) {
                     Ok(val) => {

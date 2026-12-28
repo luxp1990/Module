@@ -91,6 +91,19 @@ async function handleRequest(request) {
         return sendError(id, -32601, `Tool not found: ${toolName}`);
       }
 
+      const schemaError = validateArgsAgainstSchema(tool.inputSchema, toolArgs);
+      if (schemaError) {
+        return sendResponse(id, {
+          content: [
+            {
+              type: 'text',
+              text: `Invalid arguments for ${toolName}: ${schemaError}`
+            }
+          ],
+          isError: true
+        });
+      }
+
       try {
         const result = await tool.handler(bridge, toolArgs);
         return sendResponse(id, {
@@ -154,6 +167,45 @@ function main() {
 
   process.on('SIGINT', () => process.exit(0));
   process.on('SIGTERM', () => process.exit(0));
+}
+
+// Minimal required-field and type checks. Full JSON Schema would need a new
+// dependency; this only rejects inputs such as null, arrays, or wrong types
+// that would otherwise reach the bridge as "[object Object]" or TypeError.
+function validateArgsAgainstSchema(schema, args) {
+  if (!schema || typeof schema !== 'object') return null;
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+    return 'arguments must be a JSON object';
+  }
+
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  for (const key of required) {
+    if (args[key] === undefined || args[key] === null || args[key] === '') {
+      return `missing required field "${key}"`;
+    }
+  }
+
+  const props = schema.properties || {};
+  for (const [key, spec] of Object.entries(props)) {
+    const value = args[key];
+    if (value === undefined || value === null) continue;
+    const expected = spec && spec.type;
+    if (!expected) continue;
+
+    if (expected === 'integer') {
+      if (typeof value !== 'number' || !Number.isInteger(value)) {
+        return `field "${key}" must be an integer`;
+      }
+      continue;
+    }
+
+    const actual = Array.isArray(value) ? 'array' : typeof value;
+    if (actual !== expected) {
+      return `field "${key}" must be of type ${expected}`;
+    }
+  }
+
+  return null;
 }
 
 main();

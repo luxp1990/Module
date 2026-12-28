@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Timelike, Utc};
@@ -250,14 +251,21 @@ impl DataStore {
             Uuid::new_v4().simple()
         );
         let tmp_path = parent.join(tmp_name);
-        if let Err(e) = fs::write(&tmp_path, bytes) {
+        if let Err(e) = Self::write_synced(&tmp_path, bytes) {
             let _ = fs::remove_file(&tmp_path);
-            return Err(e.to_string());
+            return Err(e);
         }
         if let Err(e) = fs::rename(&tmp_path, target) {
             let _ = fs::remove_file(&tmp_path);
             return Err(e.to_string());
         }
+        Ok(())
+    }
+
+    fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
+        let mut file = fs::File::create(path).map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -378,8 +386,14 @@ impl DataStore {
 
         let tmp_path = self.file_path.with_extension("tmp");
         let content = serde_json::to_string_pretty(&self.data).map_err(|e| e.to_string())?;
-        fs::write(&tmp_path, &content).map_err(|e| e.to_string())?;
-        fs::rename(&tmp_path, &self.file_path).map_err(|e| e.to_string())?;
+        if let Err(e) = Self::write_synced(&tmp_path, content.as_bytes()) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+        if let Err(e) = fs::rename(&tmp_path, &self.file_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e.to_string());
+        }
         self.disk_revision = Some(content.into_bytes());
         Ok(())
     }
