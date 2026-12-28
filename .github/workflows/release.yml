@@ -60,16 +60,18 @@ jobs:
         run: |
           $ver = (Get-Content package.json | ConvertFrom-Json).version
           $notes = @'
-          Module v2.2.9 — predecessor task scheduling and integrity
+          Module v2.2.10 — docs, CI, and safety fixes
 
-          - #29: Start dates derived from predecessors are filled in immediately using the effective deadline. Schedule changes only postpone conflicting successors; manually set start dates are preserved.
-          - #30: Dependency changes now propagate through parent tasks to downstream successors. Editing unrelated fields, such as notes, no longer recalculates the whole dependency graph.
-          - #30: The task picker retains the IDs of previously selected tasks even when titles overlap. Legacy Electron and offline MCP operations now preserve valid predecessor links and remove stale references when a task is deleted.
+          - #32: Added the MIT LICENSE and completed the English README (download, build/test, MCP, license); the MCP server README now documents the native `module.exe --mcp` path versus the Node bridge.
+          - #32: Task regression CI now also runs on pushes to main and manual dispatch.
+          - #32: Node MCP calls validate inputSchema (required fields and basic types) before handlers run; Electron task updates apply validated parentId changes instead of silently ignoring them.
+          - #32: Rust task/backup writes are flushed with sync_all() before the atomic rename, and a poisoned store mutex returns an MCP error instead of panicking.
 
-          Module v2.2.9：前置任务排期与数据一致性修复
-          - #29：按前置任务的有效截止日期即时回填开始日期。发生排期冲突时只向后推迟，保留手动设置的开始日期。
-          - #30：排期变化可以经父任务传递至后续依赖；仅编辑备注等无关字段时，不再重算整张依赖图。
-          - #30：任务名称重叠时，编辑器仍保留原选项的 ID；旧版 Electron 与离线 MCP 会保留正确的前置关系，删除任务时也会清除对应引用。
+          Module v2.2.10：文档、CI 与安全修复
+          - #32：新增 MIT LICENSE，补全英文 README（下载、构建/测试、MCP、许可证）；MCP server README 改为说明原生 `module.exe --mcp` 与 Node bridge 的区别。
+          - #32：任务回归 CI 新增 main 推送与手动触发。
+          - #32：Node MCP 调用在执行前校验 inputSchema（必填与基本类型）；Electron 任务更新会应用经校验的 parentId 变更，不再静默忽略。
+          - #32：Rust 任务/备份写入在原子重命名前 sync_all() 落盘；store 锁中毒时返回 MCP 错误而非 panic。
 
           Windows: choose the setup EXE for installation or the ZIP for portable use. The portable build requires Microsoft Edge WebView2 Runtime; the installer handles this automatically.
           Windows 可选安装包或便携 ZIP。便携版需要 Microsoft Edge WebView2 运行时，安装包会自动处理。
